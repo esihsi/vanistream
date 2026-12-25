@@ -194,15 +194,31 @@ def analyze_wav(wav_bytes: bytes, source_text: str) -> AcousticReport:
     )
 
 
+# Tag-aware loudness targets (dBFS) so RMS matching fixes the Flash-vs-Pro static
+# gap without compressing acting dynamics (e.g. turning <whisper> into loud noise).
+EMOTION_TARGET_DBFS: dict[str, float] = {
+    "whisper": -22.0,
+    "sad": -19.5,
+    "fear": -18.5,
+    "nervous": -18.5,
+    "neutral": -17.0,
+    "happy": -16.5,
+    "excited": -16.0,
+    "angry": -15.5,
+    "shout": -15.0,
+}
+
+
 def match_rms_and_crossfade(
     wav_a: bytes,
     wav_b: bytes,
     crossfade_ms: int = 45,
+    target_emotion: str | None = None,
 ) -> bytes:
-    """Loudness-match segment B to segment A and crossfade without clicks/pops.
+    """Loudness-match segment B to segment A (or tag-aware target) and crossfade cleanly.
 
     Deliberately avoids synthetic F0 pitch-bending (which adds metallic phase-vocoder
-    artifacts) in favor of clean RMS gain matching + cosine equal-power crossfade.
+    artifacts) in favor of clean RMS gain matching + soft limiting + cosine crossfade.
     """
     a, sr_a = wav_bytes_to_array(wav_a)
     b, sr_b = wav_bytes_to_array(wav_b)
@@ -215,9 +231,14 @@ def match_rms_and_crossfade(
 
     rms_a = float(np.sqrt(np.mean(a**2))) if len(a) else 0.0
     rms_b = float(np.sqrt(np.mean(b**2))) if len(b) else 0.0
-    if rms_a > 1e-4 and rms_b > 1e-4:
-        gain = float(np.clip(rms_a / rms_b, 0.5, 2.0))
-        b = soft_limit_peak(b * gain, ceiling=0.94)
+    if rms_b > 1e-4:
+        if target_emotion and target_emotion.lower() in EMOTION_TARGET_DBFS:
+            target_rms = 10.0 ** (EMOTION_TARGET_DBFS[target_emotion.lower()] / 20.0)
+            gain = float(np.clip(target_rms / rms_b, 0.35, 2.0))
+            b = soft_limit_peak(b * gain, ceiling=0.94)
+        elif rms_a > 1e-4:
+            gain = float(np.clip(rms_a / rms_b, 0.5, 2.0))
+            b = soft_limit_peak(b * gain, ceiling=0.94)
     a = soft_limit_peak(a, ceiling=0.94)
 
     fade_samples = min(int(sr_a * crossfade_ms / 1000.0), len(a) // 3, len(b) // 3)

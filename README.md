@@ -94,6 +94,43 @@ Measured live on Dec 25, 2026 via `scripts/smoke_test.py` and `scripts/emotion_p
 | **Emotion stacking dampens `<angry>`** | Stacked `<whisper> + [SIGH] + <angry>` sounded flat; isolated `<angry>` hit hard | `split_emotion_beats()` isolates each emotion tag into its own parallel Pro `/stream` call |
 | **Fast warm streaming on Pro** | `pcm_ttfa=110–252 ms`, `total=814.5 ms` for `8.66s` audio (~10.6× real-time) | Streams all isolated beats in parallel behind Flash Beat 1 (`+4180 ms` runway) |
 
+## Production Deployment & Runbook
+
+### One-command Docker deploy
+```bash
+cp .env.example .env
+# Set SARVAM_API_KEY, VANISTREAM_API_TOKEN, and VANISTREAM_REDACT_PII_TELEMETRY=true
+docker compose up --build -d
+```
+The container runs as a non-root user, mounts `/data/vanistream_cache` persistently, enforces healthchecks against `/api/health`, and cancels in-flight upstream HTTP streams on `SIGTERM`.
+
+### Production guardrails (all configurable via `.env`)
+
+| Control | Default | Purpose |
+|---|---|---|
+| `VANISTREAM_API_TOKEN` | _(unset)_ | Optional constant-time Bearer auth for all `/api/*` & `/metrics` routes |
+| `VANISTREAM_RATE_LIMIT_RPM` | `60` | Per-IP sliding-window limit on `/api/synthesize/stream` and `/api/transcribe` |
+| `VANISTREAM_MAX_UPLOAD_BYTES` | `10485760` (10 MB) | Caps audio uploads (`HTTP 413`) to prevent memory exhaustion |
+| `VANISTREAM_MAX_PARALLEL_PRO` | `3` | Per-turn concurrency semaphore preventing `429` storms on multi-emotion scripts |
+| `VANISTREAM_CACHE_MAX_ENTRIES` / `BYTES` | `500` / `256 MB` | Bounded LRU disk eviction so cache never fills the volume |
+| `VANISTREAM_TELEMETRY_MAX_MEMORY` | `2000` | Bounded in-memory telemetry window while keeping JSONL append log |
+| `VANISTREAM_REDACT_PII_TELEMETRY` | `false` | SHA-256 redacts `user_text` before persisting telemetry |
+| `VANISTREAM_CORS_ORIGINS` | _(empty)_ | Comma-separated allowlist for cross-origin browser clients |
+
+### Observability & Incident Playbook
+
+| Endpoint | Role |
+|---|---|
+| `GET /api/health` | Liveness probe (version, mode, active turns, limits, cache & breaker state) |
+| `GET /api/ready` | Readiness probe (`200` when writable/configured; flags `degraded: true` when Pro breaker opens) |
+| `GET /metrics` | Prometheus text metrics (`vanistream_turns_total`, `vanistream_perceived_ttfa_ms`, `vanistream_breaker_state`, `vanistream_cache_*`, `vanistream_warnings_total`, `vanistream_anomalies_total`) |
+| `GET /api/feedback.md` | One-click Markdown beta report with reproducible `request_id`s & anomalies |
+
+* **If `vanistream_breaker_state == 2` (open):** Traffic automatically degrades to `bulbul:v4-flash` so users never hear dead air; check upstream `429`/`503` quota and `Retry-After` headers.
+* **If `vanistream_anomalies_total` spikes:** Run `python scripts/export_feedback.py` and inspect `peak_clipping` / `too_fast_possible_word_drop` rows with their `request_id`s.
+* **Reverse proxy note (Nginx/Cloudflare):** Disable response buffering for SSE (`/api/synthesize/stream` already sends `X-Accel-Buffering: no`).
+* **Tag-aware loudness curve:** `match_rms_and_crossfade()` preserves acting contrast (`whisper=-22 dBFS`, `sad=-19.5 dBFS`, `neutral=-17 dBFS`, `angry=-15.5 dBFS`, `shout=-15 dBFS`) instead of boosting whispers up to neutral speech loudness.
+
 ## Running Tests
 
 ```bash

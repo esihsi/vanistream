@@ -1,0 +1,22 @@
+services:
+  vanistream:
+    build: .
+    container_name: vanistream
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      VANISTREAM_CACHE_DIR: /data/vanistream_cache
+      VANISTREAM_TELEMETRY_FILE: /data/vanistream_cache/telemetry.jsonl
+    volumes:
+      - vanistream_data:/data/vanistream_cache
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  vanistream_data:

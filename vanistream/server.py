@@ -1,151 +1,300 @@
-"""FastAPI server exposing VaniStream SSE waterfall, STT, barge-in cancel, and telemetry."""
+"""Production-hardened FastAPI server for VaniStream.
+
+Features:
+  - Optional Bearer token auth (`VANISTREAM_API_TOKEN`) protecting Sarvam quota
+  - Per-IP sliding-window rate limiting (`VANISTREAM_RATE_LIMIT_RPM`)
+  - Upload byte cap on `/api/transcribe` (`VANISTREAM_MAX_UPLOAD_BYTES`)
+  - Security headers + `X-Request-ID` tracing middleware
+  - Liveness (`/api/health`), readiness (`/api/ready`), and Prometheus (`/metrics`)
+  - Graceful shutdown cancelling in-flight upstream synthesis streams
+"""
 
 from __future__ import annotations
 
 import json
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .config import Settings
 from .orchestrator import TurnRequest, VaniStreamOrchestrator
 from .sarvam_client import MockSarvamClient
+from .security import TURN_ID_RE, SlidingWindowRateLimiter, verify_bearer_token
 
-settings = Settings.from_env()
-orchestrator = VaniStreamOrchestrator(settings)
 WEB_INDEX = Path(__file__).resolve().parent.parent / "web" / "index.html"
 
 
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    yield
-    await orchestrator.client.aclose()
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
 
 
-app = FastAPI(
-    title="VaniStream",
-    version="0.1.0",
-    description="Real-time Flash-to-Pro hybrid expressive TTS streaming runtime for Sarvam Bulbul v4 Pro.",
-    lifespan=lifespan,
-)
+def _format_prometheus(orch: VaniStreamOrchestrator) -> str:
+    s = orch.telemetry.summary()
+    c = orch.cache.stats()
+    b = orch.breaker.snapshot()
+    state_val = {"closed": 0, "half_open": 1, "open": 2}.get(b.state, -1)
+    lines = [
+        "# HELP vanistream_turns_total Total recorded turns.",
+        "# TYPE vanistream_turns_total counter",
+        f'vanistream_turns_total{{mode="vanistream"}} {s["vanistream_turns"]}',
+        f'vanistream_turns_total{{mode="raw_pro"}} {s["raw_pro_turns"]}',
+        "# HELP vanistream_active_turns Currently running turns.",
+        "# TYPE vanistream_active_turns gauge",
+        f"vanistream_active_turns {orch.active_turns}",
+        "# HELP vanistream_cache_requests_total Audio cache lookups.",
+        "# TYPE vanistream_cache_requests_total counter",
+        f'vanistream_cache_requests_total{{result="hit"}} {c["hits"]}',
+        f'vanistream_cache_requests_total{{result="miss"}} {c["misses"]}',
+        "# HELP vanistream_cache_bytes_used Disk bytes used by audio cache.",
+        "# TYPE vanistream_cache_bytes_used gauge",
+        f'vanistream_cache_bytes_used {c["bytes_used"]}',
+        "# HELP vanistream_cache_evictions_total LRU evictions performed.",
+        "# TYPE vanistream_cache_evictions_total counter",
+        f'vanistream_cache_evictions_total {c["evictions"]}',
+        "# HELP vanistream_breaker_state Circuit breaker state (0=closed,1=half_open,2=open).",
+        "# TYPE vanistream_breaker_state gauge",
+        f"vanistream_breaker_state {state_val}",
+        "# HELP vanistream_warnings_total Upstream TTS warnings observed.",
+        "# TYPE vanistream_warnings_total counter",
+        f'vanistream_warnings_total {s["warnings_logged"]}',
+        "# HELP vanistream_anomalies_total DSP acoustic anomalies observed.",
+        "# TYPE vanistream_anomalies_total counter",
+        f'vanistream_anomalies_total {s["anomalies_logged"]}',
+        "# HELP vanistream_degraded_fallbacks_total Pro->Flash degraded fallbacks.",
+        "# TYPE vanistream_degraded_fallbacks_total counter",
+        f'vanistream_degraded_fallbacks_total {s["degraded_fallbacks"]}',
+        "# HELP vanistream_barge_ins_total Cancelled turns via barge-in.",
+        "# TYPE vanistream_barge_ins_total counter",
+        f'vanistream_barge_ins_total {s["cancelled_barge_ins"]}',
+    ]
+    if s["vanistream_ttfa_p50_ms"] is not None:
+        lines.extend([
+            "# HELP vanistream_perceived_ttfa_ms Perceived TTFA percentiles.",
+            "# TYPE vanistream_perceived_ttfa_ms gauge",
+            f'vanistream_perceived_ttfa_ms{{quantile="0.5"}} {s["vanistream_ttfa_p50_ms"]}',
+            f'vanistream_perceived_ttfa_ms{{quantile="0.95"}} {s["vanistream_ttfa_p95_ms"]}',
+        ])
+    return "\n".join(lines) + "\n"
 
 
-class SynthesizePayload(BaseModel):
-    text: str = Field(..., min_length=1, max_length=2500)
-    mode: str = Field("vanistream", pattern="^(vanistream|raw_pro|flash_only)$")
-    language_code: str | None = None
-    direct_script: bool = False
-    flash_speaker: str | None = None
-    pro_speaker: str | None = None
-    turn_id: str | None = None
+def create_app(custom_settings: Settings | None = None) -> FastAPI:
+    cfg = custom_settings or Settings.from_env()
+    orch = VaniStreamOrchestrator(cfg)
+    limiter = SlidingWindowRateLimiter(max_requests=cfg.rate_limit_rpm, window_sec=60.0)
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        await orch.shutdown()
 
-@app.get("/", include_in_schema=False)
-async def serve_ui():
-    if not WEB_INDEX.exists():
-        raise HTTPException(status_code=404, detail="web/index.html not found")
-    return FileResponse(WEB_INDEX)
-
-
-@app.get("/api/health")
-async def health() -> dict[str, Any]:
-    return {
-        "status": "ok",
-        "live_api": settings.is_live,
-        "mode": settings.mode,
-        "models": {
-            "flash": settings.flash_model,
-            "pro": settings.pro_model,
-            "llm": settings.llm_model,
-            "prism": settings.prism_model,
-            "stt": settings.stt_model,
-        },
-        "speakers": {
-            "flash": settings.flash_speaker,
-            "pro": settings.pro_speaker,
-        },
-        "cache": orchestrator.cache.stats(),
-        "breaker": orchestrator.breaker.snapshot().__dict__,
-    }
-
-
-@app.post("/api/synthesize/stream")
-async def synthesize_stream(payload: SynthesizePayload) -> StreamingResponse:
-    req = TurnRequest(
-        text=payload.text,
-        mode=payload.mode,
-        language_code=payload.language_code,
-        direct_script=payload.direct_script,
-        flash_speaker=payload.flash_speaker,
-        pro_speaker=payload.pro_speaker,
-        turn_id=payload.turn_id,
+    application = FastAPI(
+        title="VaniStream",
+        version="0.2.0",
+        description="Production-hardened Flash-to-Pro hybrid expressive TTS runtime for Sarvam Bulbul v4 Pro.",
+        lifespan=lifespan,
     )
+    application.state.settings = cfg
+    application.state.orchestrator = orch
+    application.state.limiter = limiter
 
-    async def event_gen():
-        async for evt in orchestrator.run_turn_events(req):
-            yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
+    if cfg.cors_origins:
+        origins = [o.strip() for o in cfg.cors_origins.split(",") if o.strip()]
+        if origins:
+            application.add_middleware(
+                CORSMiddleware,
+                allow_origins=origins,
+                allow_credentials=False,
+                allow_methods=["GET", "POST"],
+                allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+            )
 
-    return StreamingResponse(
-        event_gen(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
+    @application.middleware("http")
+    async def security_and_trace_headers(request: Request, call_next):
+        req_id = request.headers.get("x-request-id") or f"vs-{uuid.uuid4().hex[:12]}"
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = req_id
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    def require_auth(request: Request) -> None:
+        if not verify_bearer_token(cfg.api_token, request.headers.get("authorization")):
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or missing bearer token.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    def check_rate_limit(request: Request) -> None:
+        allowed, retry_after = limiter.allow(_client_ip(request))
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="Rate limit exceeded. Slow down and retry.",
+                headers={"Retry-After": str(int(retry_after))},
+            )
+
+    class SynthesizePayload(BaseModel):
+        text: str = Field(..., min_length=1, max_length=2500)
+        mode: str = Field("vanistream", pattern="^(vanistream|raw_pro|flash_only)$")
+        language_code: str | None = Field(default=None, max_length=16)
+        direct_script: bool = False
+        flash_speaker: str | None = Field(default=None, max_length=80)
+        pro_speaker: str | None = Field(default=None, max_length=80)
+        turn_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+
+    @application.get("/", include_in_schema=False)
+    async def serve_ui():
+        if not WEB_INDEX.exists():
+            raise HTTPException(status_code=404, detail="web/index.html not found")
+        return FileResponse(WEB_INDEX)
+
+    @application.get("/api/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "version": application.version,
+            "live_api": cfg.is_live,
+            "mode": cfg.mode,
+            "auth_required": cfg.auth_required,
+            "active_turns": orch.active_turns,
+            "models": {
+                "flash": cfg.flash_model,
+                "pro": cfg.pro_model,
+                "llm": cfg.llm_model,
+                "prism": cfg.prism_model,
+                "stt": cfg.stt_model,
+            },
+            "speakers": {
+                "flash": cfg.flash_speaker,
+                "pro": cfg.pro_speaker,
+            },
+            "limits": {
+                "rate_limit_rpm": cfg.rate_limit_rpm,
+                "max_upload_bytes": cfg.max_upload_bytes,
+                "max_parallel_pro": cfg.max_parallel_pro,
+            },
+            "cache": orch.cache.stats(),
+            "breaker": orch.breaker.snapshot().__dict__,
+        }
+
+    @application.get("/api/ready")
+    async def ready():
+        checks: dict[str, bool] = {}
+        checks["cache_dir_writable"] = cfg.cache_dir.exists() and cfg.cache_dir.is_dir()
+        checks["live_key_configured"] = (not cfg.is_live) or bool(cfg.sarvam_api_key)
+        checks["breaker_not_stuck"] = True  # Flash fallback keeps service ready even when Pro breaker opens
+        all_ok = all(checks.values())
+        payload = {
+            "ready": all_ok,
+            "degraded": orch.breaker.snapshot().state == "open",
+            "checks": checks,
+        }
+        return JSONResponse(status_code=200 if all_ok else 503, content=payload)
+
+    @application.get("/metrics", response_class=PlainTextResponse, dependencies=[Depends(require_auth)])
+    async def metrics() -> str:
+        return _format_prometheus(orch)
+
+    @application.post(
+        "/api/synthesize/stream",
+        dependencies=[Depends(require_auth), Depends(check_rate_limit)],
     )
+    async def synthesize_stream(payload: SynthesizePayload) -> StreamingResponse:
+        req = TurnRequest(
+            text=payload.text,
+            mode=payload.mode,
+            language_code=payload.language_code,
+            direct_script=payload.direct_script,
+            flash_speaker=payload.flash_speaker,
+            pro_speaker=payload.pro_speaker,
+            turn_id=payload.turn_id,
+        )
 
+        async def event_gen():
+            async for evt in orch.run_turn_events(req):
+                yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
 
-@app.post("/api/cancel/{turn_id}")
-async def cancel_turn(turn_id: str) -> dict[str, Any]:
-    cancelled = orchestrator.cancel_turn(turn_id)
-    return {"turn_id": turn_id, "cancelled_tasks": cancelled}
+        return StreamingResponse(
+            event_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
+    @application.post("/api/cancel/{turn_id}", dependencies=[Depends(require_auth)])
+    async def cancel_turn(turn_id: str) -> dict[str, Any]:
+        if not TURN_ID_RE.match(turn_id):
+            raise HTTPException(status_code=400, detail="Invalid turn_id format.")
+        cancelled = orch.cancel_turn(turn_id)
+        return {"turn_id": turn_id, "cancelled_tasks": cancelled}
 
-@app.post("/api/transcribe")
-async def transcribe_audio(
-    file: UploadFile = File(...),
-    language_code: str = "unknown",
-) -> dict[str, Any]:
-    raw = await file.read()
-    if not raw:
-        raise HTTPException(status_code=400, detail="Empty audio upload")
-    res = await orchestrator.client.transcribe(
-        raw,
-        filename=file.filename or "audio.wav",
-        language_code=language_code,
-        mode="codemix",
+    @application.post(
+        "/api/transcribe",
+        dependencies=[Depends(require_auth), Depends(check_rate_limit)],
     )
-    return {
-        "transcript": res.transcript,
-        "language_code": res.language_code,
-        "latency_ms": res.latency_ms,
-        "request_id": res.request_id,
-    }
+    async def transcribe_audio(
+        file: UploadFile = File(...),
+        language_code: str = "unknown",
+    ) -> dict[str, Any]:
+        raw = await file.read(cfg.max_upload_bytes + 1)
+        if not raw:
+            raise HTTPException(status_code=400, detail="Empty audio upload")
+        if len(raw) > cfg.max_upload_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Audio upload exceeds {cfg.max_upload_bytes} bytes limit.",
+            )
+        res = await orch.client.transcribe(
+            raw,
+            filename=file.filename or "audio.wav",
+            language_code=language_code,
+            mode="codemix",
+        )
+        return {
+            "transcript": res.transcript,
+            "language_code": res.language_code,
+            "latency_ms": res.latency_ms,
+            "request_id": res.request_id,
+        }
+
+    @application.post("/api/simulate/429", dependencies=[Depends(require_auth)])
+    async def simulate_429() -> dict[str, Any]:
+        """Demo-mode hook to trigger one simulated 429 and watch Pro -> Flash degradation."""
+        if isinstance(orch.client, MockSarvamClient):
+            orch.client.inject_429_once = True
+            return {"armed": True, "message": "Next Pro call will return a simulated 429."}
+        raise HTTPException(status_code=400, detail="Only available in mock/demo mode.")
+
+    @application.get("/api/telemetry", dependencies=[Depends(require_auth)])
+    async def telemetry(limit: int = 30) -> dict[str, Any]:
+        clamped = max(1, min(limit, 200))
+        return {
+            "summary": orch.telemetry.summary(),
+            "cache": orch.cache.stats(),
+            "breaker": orch.breaker.snapshot().__dict__,
+            "events": orch.telemetry.list_events(limit=clamped),
+        }
+
+    @application.get("/api/feedback.md", response_class=PlainTextResponse, dependencies=[Depends(require_auth)])
+    async def feedback_markdown() -> str:
+        return orch.telemetry.export_feedback_markdown()
+
+    return application
 
 
-@app.post("/api/simulate/429")
-async def simulate_429() -> dict[str, Any]:
-    """Demo-mode hook to trigger one simulated 429 and watch Pro -> Flash degradation."""
-    if isinstance(orchestrator.client, MockSarvamClient):
-        orchestrator.client.inject_429_once = True
-        return {"armed": True, "message": "Next Pro call will return a simulated 429."}
-    raise HTTPException(status_code=400, detail="Only available in mock/demo mode.")
-
-
-@app.get("/api/telemetry")
-async def telemetry(limit: int = 30) -> dict[str, Any]:
-    return {
-        "summary": orchestrator.telemetry.summary(),
-        "cache": orchestrator.cache.stats(),
-        "breaker": orchestrator.breaker.snapshot().__dict__,
-        "events": orchestrator.telemetry.list_events(limit=limit),
-    }
-
-
-@app.get("/api/feedback.md", response_class=PlainTextResponse)
-async def feedback_markdown() -> str:
-    return orchestrator.telemetry.export_feedback_markdown()
+settings = Settings.from_env()
+app = create_app(settings)
+orchestrator = app.state.orchestrator

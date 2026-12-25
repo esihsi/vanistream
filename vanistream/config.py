@@ -54,9 +54,20 @@ class Settings:
     flash_timeout_sec: float = 20.0
     prism_pro_threshold: float = 0.55
     max_pro_chunk_chars: int = 480
+    max_parallel_pro: int = 3
     cb_failure_threshold: int = 2
     cb_cooldown_sec: float = 30.0
     crossfade_ms: int = 45
+
+    # Security, quota & ops
+    api_token: str | None = None
+    rate_limit_rpm: int = 60
+    max_upload_bytes: int = 10 * 1024 * 1024  # 10 MB
+    cache_max_entries: int = 500
+    cache_max_bytes: int = 256 * 1024 * 1024  # 256 MB
+    telemetry_max_memory: int = 2000
+    redact_pii_telemetry: bool = False
+    cors_origins: str = ""
 
     # Persistence
     cache_dir: Path = Path(".vanistream_cache")
@@ -74,9 +85,15 @@ class Settings:
             return True
         return bool(self.sarvam_api_key)
 
+    @property
+    def auth_required(self) -> bool:
+        return bool(self.api_token)
+
     @classmethod
     def from_env(cls) -> "Settings":
         dict_id = _env_str("VANISTREAM_DICT_ID", "") or None
+        api_token = _env_str("VANISTREAM_API_TOKEN", "") or None
+        redact_raw = _env_str("VANISTREAM_REDACT_PII_TELEMETRY", "false").lower()
         return cls(
             sarvam_api_key=_env_str("SARVAM_API_KEY", ""),
             api_base_url=_env_str("SARVAM_API_BASE_URL", "https://api.sarvam.ai").rstrip("/"),
@@ -97,9 +114,18 @@ class Settings:
             flash_timeout_sec=_env_float("VANISTREAM_FLASH_TIMEOUT_SEC", 20.0),
             prism_pro_threshold=_env_float("VANISTREAM_PRISM_PRO_THRESHOLD", 0.55),
             max_pro_chunk_chars=_env_int("VANISTREAM_MAX_PRO_CHUNK_CHARS", 480),
+            max_parallel_pro=max(1, _env_int("VANISTREAM_MAX_PARALLEL_PRO", 3)),
             cb_failure_threshold=_env_int("VANISTREAM_CB_FAILURE_THRESHOLD", 2),
             cb_cooldown_sec=_env_float("VANISTREAM_CB_COOLDOWN_SEC", 30.0),
             crossfade_ms=_env_int("VANISTREAM_CROSSFADE_MS", 45),
+            api_token=api_token,
+            rate_limit_rpm=max(0, _env_int("VANISTREAM_RATE_LIMIT_RPM", 60)),
+            max_upload_bytes=max(1024, _env_int("VANISTREAM_MAX_UPLOAD_BYTES", 10 * 1024 * 1024)),
+            cache_max_entries=max(0, _env_int("VANISTREAM_CACHE_MAX_ENTRIES", 500)),
+            cache_max_bytes=max(0, _env_int("VANISTREAM_CACHE_MAX_BYTES", 256 * 1024 * 1024)),
+            telemetry_max_memory=max(50, _env_int("VANISTREAM_TELEMETRY_MAX_MEMORY", 2000)),
+            redact_pii_telemetry=redact_raw in ("1", "true", "yes", "on"),
+            cors_origins=_env_str("VANISTREAM_CORS_ORIGINS", ""),
             cache_dir=Path(_env_str("VANISTREAM_CACHE_DIR", ".vanistream_cache")),
             telemetry_file=Path(
                 _env_str("VANISTREAM_TELEMETRY_FILE", ".vanistream_cache/telemetry.jsonl")

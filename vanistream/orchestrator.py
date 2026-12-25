@@ -66,13 +66,36 @@ class VaniStreamOrchestrator:
     ) -> None:
         self.settings = settings
         self.client = client or (SarvamClient(settings) if settings.is_live else MockSarvamClient(settings))
-        self.cache = cache or AudioCache(settings.cache_dir)
+        self.cache = cache or AudioCache(
+            settings.cache_dir,
+            max_entries=settings.cache_max_entries,
+            max_bytes=settings.cache_max_bytes,
+        )
         self.breaker = breaker or CircuitBreaker(
             failure_threshold=settings.cb_failure_threshold,
             cooldown_sec=settings.cb_cooldown_sec,
         )
-        self.telemetry = telemetry or TelemetryStore(settings.telemetry_file)
+        self.telemetry = telemetry or TelemetryStore(
+            settings.telemetry_file,
+            max_memory=settings.telemetry_max_memory,
+            redact_pii=settings.redact_pii_telemetry,
+        )
+        self._pro_sem = asyncio.Semaphore(max(1, settings.max_parallel_pro))
         self._active_turns: dict[str, asyncio.Task[Any]] = {}
+
+    @property
+    def active_turns(self) -> int:
+        return sum(1 for t in self._active_turns.values() if not t.done())
+
+    async def shutdown(self) -> None:
+        """Gracefully cancel all active turns and close upstream HTTP connections."""
+        pending = list(self._active_turns.values())
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        await self.client.aclose()
 
     def cancel_turn(self, turn_id: str) -> int:
         """Barge-in: cancel the whole turn, at any stage (routing, LLM or synthesis)."""
@@ -292,11 +315,18 @@ class VaniStreamOrchestrator:
                         flush()
 
                 async def job():
-                    res, cached = await self._synthesize_with_cache(
-                        text=text, model=cfg.pro_model if pro else cfg.flash_model,
-                        speaker=pro_speaker if pro else flash_speaker, language_code=lang,
-                        prefer_stream=prefer_pro_stream if pro else True,
-                        on_chunk=on_chunk if cfg.audio_codec == "wav" else None)
+                    async def _call():
+                        return await self._synthesize_with_cache(
+                            text=text, model=cfg.pro_model if pro else cfg.flash_model,
+                            speaker=pro_speaker if pro else flash_speaker, language_code=lang,
+                            prefer_stream=prefer_pro_stream if pro else True,
+                            on_chunk=on_chunk if cfg.audio_codec == "wav" else None)
+
+                    if pro:
+                        async with self._pro_sem:
+                            res, cached = await _call()
+                    else:
+                        res, cached = await _call()
                     if pending and not first_audio:
                         first_audio.append(elapsed())
                     flush()
@@ -375,8 +405,14 @@ class VaniStreamOrchestrator:
                         stitched = res.audio_bytes
                     else:
                         try:
+                            beat_tags, _ = extract_tags(text)
+                            target_emo = next((t for t in beat_tags if t.islower()), None)
                             stitched = match_rms_and_crossfade(
-                                stitched, res.audio_bytes, crossfade_ms=cfg.crossfade_ms)
+                                stitched,
+                                res.audio_bytes,
+                                crossfade_ms=cfg.crossfade_ms,
+                                target_emotion=target_emo,
+                            )
                             if pro:
                                 stitched_b64 = base64.b64encode(stitched).decode("ascii")
                         except Exception:

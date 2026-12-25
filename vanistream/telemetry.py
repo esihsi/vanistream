@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
+from collections import deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -41,6 +43,11 @@ class TurnTelemetry:
         return asdict(self)
 
 
+def _redact_text(text: str) -> str:
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:10]
+    return f"[redacted len={len(text)} sha256={digest}]"
+
+
 def _percentile(values: list[float], pct: float) -> float | None:
     if not values:
         return None
@@ -50,12 +57,20 @@ def _percentile(values: list[float], pct: float) -> float | None:
 
 
 class TelemetryStore:
-    """Append-only JSONL store powering the live dashboard and beta feedback export."""
+    """Bounded in-memory + append-only JSONL store powering dashboards and feedback exports."""
 
-    def __init__(self, path: Path | str) -> None:
+    def __init__(
+        self,
+        path: Path | str,
+        max_memory: int = 2000,
+        redact_pii: bool = False,
+    ) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._events: list[TurnTelemetry] = []
+        self.max_memory = max(50, max_memory)
+        self.redact_pii = redact_pii
+        self._events: deque[TurnTelemetry] = deque(maxlen=self.max_memory)
+        self._total_recorded = 0
         self._load_existing()
 
     def _load_existing(self) -> None:
@@ -68,16 +83,22 @@ class TelemetryStore:
             try:
                 raw = json.loads(line)
                 self._events.append(TurnTelemetry(**raw))
+                self._total_recorded += 1
             except Exception:
                 continue
 
     def record(self, event: TurnTelemetry) -> None:
+        if self.redact_pii and event.user_text and not event.user_text.startswith("[redacted "):
+            event.user_text = _redact_text(event.user_text)
         self._events.append(event)
+        self._total_recorded += 1
         with self.path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(event.to_dict(), ensure_ascii=False) + "\n")
 
     def list_events(self, limit: int = 50) -> list[dict[str, Any]]:
-        return [e.to_dict() for e in reversed(self._events[-limit:])]
+        clamped = max(1, min(limit, 200))
+        items = list(self._events)[-clamped:]
+        return [e.to_dict() for e in reversed(items)]
 
     def summary(self) -> dict[str, Any]:
         vani = [e for e in self._events if e.mode == "vanistream"]
