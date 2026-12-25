@@ -124,6 +124,56 @@ def _extract_request_id(headers: httpx.Headers, body: dict[str, Any] | None = No
     return headers.get("x-request-id") or headers.get("request-id")
 
 
+# Common Bulbul persona first-name prefixes mapped to grammatical gender so
+# Sarvam 105B uses matching first-person verb inflections in Hindi/Marathi/etc.
+FEMALE_PERSONA_NAMES = frozenset(
+    {
+        "aparna", "simran", "ishita", "roopa", "kavya", "priya", "ananya", "meera",
+        "ritu", "pooja", "neha", "shreya", "divya", "aditi", "tanvi", "nisha",
+        "sunita", "rekha", "deepa", "suhani", "mani", "vidya", "shruti", "manisha",
+        "arya", "tanya", "avni", "aarti", "anjali", "kiran", "radha", "sonal",
+    }
+)
+MALE_PERSONA_NAMES = frozenset(
+    {
+        "shubh", "mukul", "ratan", "ashwin", "anand", "aditya", "kabir", "rohan",
+        "rahul", "arvind", "amit", "dev", "vikram", "arjun", "varun", "kunal",
+        "nikhil", "suresh", "ramesh", "raj", "aman", "karthik", "aravind",
+        "tarun", "gokul", "rehan", "sumit", "siddharth", "pranav", "manish",
+    }
+)
+
+
+def infer_speaker_gender(speaker: str | None, override: str = "auto") -> str | None:
+    """Resolve grammatical speaker gender ('female', 'male', or None) for gendered Indic languages."""
+    norm_override = (override or "auto").strip().lower()
+    if norm_override in ("female", "male"):
+        return norm_override
+    if not speaker:
+        return None
+    prefix = speaker.strip().lower().split("_", 1)[0]
+    if prefix in FEMALE_PERSONA_NAMES:
+        return "female"
+    if prefix in MALE_PERSONA_NAMES:
+        return "male"
+    return None
+
+
+def _gender_prompt_rule(gender: str | None) -> str:
+    if gender == "female":
+        return (
+            "IMPORTANT: The speaker voice is FEMALE. Always use feminine first-person grammar "
+            "for self-reference (e.g., in Hindi: 'बता रही हूँ', 'सुन रही थी', 'गई', 'करती हूँ', "
+            "'रखती हूँ'). NEVER use masculine self-referential forms like 'रहा हूँ', 'था', or 'गया'. "
+        )
+    if gender == "male":
+        return (
+            "IMPORTANT: The speaker voice is MALE. Always use masculine first-person grammar "
+            "for self-reference (e.g., in Hindi: 'बता रहा हूँ', 'सुन रहा था', 'गया', 'करता हूँ'). "
+        )
+    return ""
+
+
 class SarvamClient:
     """Async HTTP client for Sarvam's 4 core APIs used by VaniStream."""
 
@@ -213,6 +263,7 @@ class SarvamClient:
         emotion: str,
         language_code: str,
         use_pro_tags: bool,
+        speaker_gender: str | None = None,
     ) -> tuple[str, str, float]:
         """Use Sarvam 105B Conversations to return (opener_sentence, expressive_beat, latency_ms)."""
         tag_instruction = (
@@ -222,8 +273,10 @@ class SarvamClient:
             if use_pro_tags
             else "Write 'beat2' (under 240 chars) in a natural, crisp tone with NO emotion tags."
         )
+        gender_rule = _gender_prompt_rule(speaker_gender)
         system_prompt = (
             "You are VaniStream, a real-time Indian voice director & conversational partner. "
+            f"{gender_rule}"
             f"Respond in natural code-mixed style matching language_code='{language_code}' "
             "(keep Indic words in native script, e.g. Devanagari for Hindi). "
             "Return STRICT JSON with exactly two string keys: 'opener' and 'beat2'. "
@@ -551,10 +604,16 @@ class MockSarvamClient:
         emotion: str,
         language_code: str,
         use_pro_tags: bool,
+        speaker_gender: str | None = None,
     ) -> tuple[str, str, float]:
         await asyncio.sleep(0.11)
+        is_male = speaker_gender == "male"
         if not use_pro_tags:
-            opener = "जी बिल्कुल, मैं आपको इसका सीधा और साफ़ जवाब अभी बताती हूँ।"
+            opener = (
+                "जी बिल्कुल, मैं आपको इसका सीधा और साफ़ जवाब अभी बताता हूँ।"
+                if is_male
+                else "जी बिल्कुल, मैं आपको इसका सीधा और साफ़ जवाब अभी बताती हूँ।"
+            )
             beat2 = f"आपका सवाल नोट कर लिया है: {user_text[:80]} — सब कुछ सही से तैयार है।"
             return opener, beat2, 110.0
 

@@ -42,6 +42,7 @@ class Settings:
     default_language: str = "hi-IN"
     flash_speaker: str = "aparna_hi_customer"
     pro_speaker: str = "aparna_hi_customer"
+    speaker_gender: str = "auto"  # auto | female | male
     dict_id: str | None = None
 
     # Transport & codec
@@ -108,6 +109,7 @@ class Settings:
             default_language=_env_str("VANISTREAM_DEFAULT_LANGUAGE", "hi-IN"),
             flash_speaker=_env_str("VANISTREAM_FLASH_SPEAKER", "aparna_hi_customer"),
             pro_speaker=_env_str("VANISTREAM_PRO_SPEAKER", "aparna_hi_customer"),
+            speaker_gender=_env_str("VANISTREAM_SPEAKER_GENDER", "auto").lower(),
             dict_id=dict_id,
             pro_transport=_env_str("VANISTREAM_PRO_TRANSPORT", "auto").lower(),
             audio_codec=_env_str("VANISTREAM_AUDIO_CODEC", "wav").lower(),

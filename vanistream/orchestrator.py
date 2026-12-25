@@ -40,6 +40,7 @@ from .sarvam_client import (
     SarvamAPIError,
     SarvamClient,
     TTSResult,
+    infer_speaker_gender,
 )
 from .telemetry import TelemetryStore, TurnTelemetry
 
@@ -256,9 +257,12 @@ class VaniStreamOrchestrator:
             if req.direct_script:
                 raw = req.text
             else:
+                active_speaker = pro_speaker if use_pro else flash_speaker
+                speaker_gender = infer_speaker_gender(active_speaker, cfg.speaker_gender)
                 opener, beat2, rec.llm_latency_ms = await self.client.compose_two_beat_reply(
                     user_text=req.text, emotion=prism.emotion,
-                    language_code=lang, use_pro_tags=use_pro)
+                    language_code=lang, use_pro_tags=use_pro,
+                    speaker_gender=speaker_gender)
                 raw = f"{opener} {beat2}".strip()
 
             limit = cfg.max_pro_chunk_chars

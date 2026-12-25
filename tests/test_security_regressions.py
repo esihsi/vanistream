@@ -117,3 +117,16 @@ def test_compiler_handles_fraction_units_and_mismatched_tag_case():
     _, pro = split_flash_and_pro_beats("<Angry>Stop it</ANGRY>")
     assert len(pro) == 1
     assert pro[0].text.count("</") == 1
+
+
+def test_speaker_gender_inference_and_prompt_rule():
+    from vanistream.sarvam_client import _gender_prompt_rule, infer_speaker_gender
+
+    assert infer_speaker_gender("aparna_hi_customer") == "female"
+    assert infer_speaker_gender("shubh_en_recovery") == "male"
+    assert infer_speaker_gender("unknown_custom_voice") is None
+    assert infer_speaker_gender("unknown_custom_voice", override="female") == "female"
+    assert "FEMALE" in _gender_prompt_rule("female")
+    assert "बता रही हूँ" in _gender_prompt_rule("female")
+    assert "MALE" in _gender_prompt_rule("male")
+
