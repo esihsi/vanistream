@@ -49,6 +49,11 @@ def test_split_flash_and_pro_beats_strips_opener_tags():
     assert len(pro_beats) == 1
     assert "<whisper>" in pro_beats[0].text
     assert pro_beats[0].is_high_variance is True
+    assert pro_beats[0].has_multi_emotion_shift is False
+
+    stacked = compile_script("<whisper>धीरे बोलो</whisper> <angry>अब बहुत हो गया!</angry>")
+    assert len(stacked) == 1
+    assert stacked[0].has_multi_emotion_shift is True
 
 
 def test_validate_codec_rejects_invalid_opus_rate():

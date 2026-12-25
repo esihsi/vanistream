@@ -57,8 +57,8 @@ async def main() -> int:
         print(f"Flash speaker: {flash_speaker} | Pro speaker: {pro_speaker} | Lang: {args.language}")
         print("-" * 72)
 
-        # 1. Flash S1 (REST)
-        f_res = await client.tts_rest(
+        # 1. Flash S1 (STREAM + REST comparison)
+        f_res = await client.tts_stream(
             text=DEFAULT_S1,
             model=settings.flash_model,
             speaker=flash_speaker,
@@ -69,12 +69,14 @@ async def main() -> int:
         f_path.write_bytes(f_res.audio_bytes)
         f_dsp = analyze_wav(f_res.audio_bytes, DEFAULT_S1)
         print(
-            f"[FLASH REST]   ttfa={f_res.ttfa_ms:7.1f} ms | dur={f_dsp.duration_sec:.2f}s "
-            f"| rms={f_dsp.rms_dbfs:.1f} dBFS | req={f_res.request_id} | warn={f_res.warnings}"
+            f"[FLASH STREAM] first_byte={f_res.ttfa_ms:6.1f} ms | pcm_ttfa={f_res.pcm_ttfa_ms:6.1f} ms "
+            f"| total={f_res.total_ms:6.1f} ms | ch1={f_res.first_chunk_bytes}B ({f_res.chunk_count} chunks) "
+            f"| dur={f_dsp.duration_sec:.2f}s | rms={f_dsp.rms_dbfs:.1f} dBFS | req={f_res.request_id}"
         )
 
-        # 2. Pro S2 (STREAM check!)
+        # 2. Pro S2 (STREAM check with true PCM TTFA!)
         pro_stream_ok = False
+        ps_res = None
         try:
             ps_res = await client.tts_stream(
                 text=DEFAULT_S2,
@@ -86,10 +88,15 @@ async def main() -> int:
             pro_stream_ok = True
             ps_path = out_dir / "pro_s2_stream.wav"
             ps_path.write_bytes(ps_res.audio_bytes)
+            ps_dsp = analyze_wav(ps_res.audio_bytes, DEFAULT_S2)
             print(
-                f"[PRO STREAM]   ttfa={ps_res.ttfa_ms:7.1f} ms | total={ps_res.total_ms:7.1f} ms "
-                f"| bytes={len(ps_res.audio_bytes)} | req={ps_res.request_id} | warn={ps_res.warnings}"
+                f"[PRO STREAM]   first_byte={ps_res.ttfa_ms:6.1f} ms | pcm_ttfa={ps_res.pcm_ttfa_ms:6.1f} ms "
+                f"| total={ps_res.total_ms:6.1f} ms | ch1={ps_res.first_chunk_bytes}B ({ps_res.chunk_count} chunks) "
+                f"| dur={ps_dsp.duration_sec:.2f}s | rms={ps_dsp.rms_dbfs:.1f} dBFS | crest={ps_dsp.crest_factor_db:.1f}dB "
+                f"| clipped={ps_dsp.clipped_samples} | req={ps_res.request_id} | warn={ps_res.warnings}"
             )
+            if ps_dsp.anomalies:
+                print(f"               -> Acoustic anomalies: {ps_dsp.anomalies}")
         except SarvamAPIError as exc:
             print(f"[PRO STREAM]   FAILED (HTTP {exc.status_code}): {exc}")
             print("               -> Ping Sarvam Discord to enable /stream, or use REST prefetch fallback.")
@@ -107,20 +114,23 @@ async def main() -> int:
         p_dsp = analyze_wav(pr_res.audio_bytes, DEFAULT_S2)
         print(
             f"[PRO REST]     ttfa={pr_res.ttfa_ms:7.1f} ms | dur={p_dsp.duration_sec:.2f}s "
-            f"| rms={p_dsp.rms_dbfs:.1f} dBFS | req={pr_res.request_id} | warn={pr_res.warnings}"
+            f"| rms={p_dsp.rms_dbfs:.1f} dBFS | crest={p_dsp.crest_factor_db:.1f}dB "
+            f"| clipped={p_dsp.clipped_samples} | req={pr_res.request_id} | warn={pr_res.warnings}"
         )
         if p_dsp.anomalies:
             print(f"               -> Acoustic anomalies: {p_dsp.anomalies}")
 
-        # 4. Stitch Flash S1 -> Pro S2 seam test
-        pro_best = ps_res.audio_bytes if pro_stream_ok else pr_res.audio_bytes
+        # 4. Stitch Flash S1 -> Pro S2 seam test (RMS-matched + soft-limited)
+        pro_best = ps_res.audio_bytes if (pro_stream_ok and ps_res) else pr_res.audio_bytes
+        pro_ttfa_ref = ps_res.pcm_ttfa_ms if (pro_stream_ok and ps_res and ps_res.pcm_ttfa_ms) else pr_res.ttfa_ms
         seam_bytes = match_rms_and_crossfade(f_res.audio_bytes, pro_best, crossfade_ms=45)
         seam_path = out_dir / "ab_flash_to_pro_seam.wav"
         seam_path.write_bytes(seam_bytes)
 
-        runway_ms = (f_dsp.duration_sec * 1000.0) - (ps_res.ttfa_ms if pro_stream_ok else pr_res.ttfa_ms)
+        runway_ms = (f_dsp.duration_sec * 1000.0) - pro_ttfa_ref
         print("-" * 72)
-        print(f"Runway margin (Flash S1 duration - Pro TTFA): {runway_ms:+.0f} ms")
+        print(f"Loudness gap (Flash - Pro): {f_dsp.rms_dbfs - p_dsp.rms_dbfs:+.1f} dB (auto-matched in seam)")
+        print(f"Runway margin (Flash S1 duration - Pro PCM TTFA): {runway_ms:+.0f} ms")
         print(f"Listen to seam test: {seam_path}")
         if runway_ms >= 0:
             print("VERDICT: Positive runway! Flash Sentence 1 completely hides Pro TTFA.")

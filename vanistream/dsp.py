@@ -25,6 +25,8 @@ class AcousticReport:
     chars_per_sec: float
     rms_dbfs: float
     peak_amplitude: float
+    crest_factor_db: float
+    clipped_samples: int
     trailing_silence_sec: float
     is_clipped: bool
     anomalies: list[str] = field(default_factory=list)
@@ -64,6 +66,17 @@ def array_to_wav_bytes(samples: np.ndarray, sample_rate: int) -> bytes:
     return buf.getvalue()
 
 
+def soft_limit_peak(samples: np.ndarray, ceiling: float = 0.94) -> np.ndarray:
+    """Apply gentle tanh-based soft limiting when peaks threaten digital clipping."""
+    peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
+    if peak <= ceiling or peak <= 1e-6:
+        return samples
+    # Normalize smoothly into soft knee above ceiling without distorting quiet whispers
+    normalized = samples / peak
+    shaped = np.tanh(normalized * 1.45) / math.tanh(1.45)
+    return (shaped * ceiling).astype(np.float32)
+
+
 def analyze_wav(wav_bytes: bytes, source_text: str) -> AcousticReport:
     """Compute lightweight acoustic sanity invariants for a synthesized WAV."""
     samples, sr = wav_bytes_to_array(wav_bytes)
@@ -78,6 +91,8 @@ def analyze_wav(wav_bytes: bytes, source_text: str) -> AcousticReport:
             chars_per_sec=0.0,
             rms_dbfs=-120.0,
             peak_amplitude=0.0,
+            crest_factor_db=0.0,
+            clipped_samples=0,
             trailing_silence_sec=0.0,
             is_clipped=False,
             anomalies=["empty_audio"],
@@ -86,7 +101,10 @@ def analyze_wav(wav_bytes: bytes, source_text: str) -> AcousticReport:
     rms = float(np.sqrt(np.mean(samples**2)))
     rms_dbfs = 20.0 * math.log10(max(rms, 1e-6))
     peak = float(np.max(np.abs(samples)))
-    is_clipped = peak >= 0.995
+    peak_dbfs = 20.0 * math.log10(max(peak, 1e-6))
+    crest_factor_db = max(0.0, peak_dbfs - rms_dbfs)
+    clipped_samples = int(np.sum(np.abs(samples) >= 0.995))
+    is_clipped = clipped_samples > 0
 
     # Measure trailing silence below ~ -42 dBFS (0.008 amplitude)
     active = np.where(np.abs(samples) > 0.008)[0]
@@ -114,6 +132,8 @@ def analyze_wav(wav_bytes: bytes, source_text: str) -> AcousticReport:
         chars_per_sec=round(chars_per_sec, 2),
         rms_dbfs=round(rms_dbfs, 2),
         peak_amplitude=round(peak, 4),
+        crest_factor_db=round(crest_factor_db, 2),
+        clipped_samples=clipped_samples,
         trailing_silence_sec=round(trailing_silence, 3),
         is_clipped=is_clipped,
         anomalies=anomalies,
@@ -143,7 +163,8 @@ def match_rms_and_crossfade(
     rms_b = float(np.sqrt(np.mean(b**2))) if len(b) else 0.0
     if rms_a > 1e-4 and rms_b > 1e-4:
         gain = float(np.clip(rms_a / rms_b, 0.5, 2.0))
-        b = np.clip(b * gain, -0.99, 0.99)
+        b = soft_limit_peak(b * gain, ceiling=0.94)
+    a = soft_limit_peak(a, ceiling=0.94)
 
     fade_samples = min(int(sr_a * crossfade_ms / 1000.0), len(a) // 3, len(b) // 3)
     if fade_samples <= 1:
@@ -153,7 +174,7 @@ def match_rms_and_crossfade(
     fade_out = np.cos(theta)
     fade_in = np.sin(theta)
     overlap = a[-fade_samples:] * fade_out + b[:fade_samples] * fade_in
-    stitched = np.concatenate([a[:-fade_samples], overlap, b[fade_samples:]])
+    stitched = soft_limit_peak(np.concatenate([a[:-fade_samples], overlap, b[fade_samples:]]), ceiling=0.95)
     return array_to_wav_bytes(stitched, sr_a)
 
 

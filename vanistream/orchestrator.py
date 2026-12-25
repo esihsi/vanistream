@@ -348,7 +348,7 @@ class VaniStreamOrchestrator:
                     model=self.settings.flash_model,
                     speaker=flash_speaker,
                     language_code=lang,
-                    prefer_stream=False,
+                    prefer_stream=True,
                 )
             )
             self._register_task(turn_id, flash_task)

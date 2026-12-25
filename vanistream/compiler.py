@@ -75,6 +75,7 @@ class CompiledChunk:
     unknown_tags: list[str] = field(default_factory=list)
     is_high_variance: bool = False
     is_opening_beat: bool = False
+    has_multi_emotion_shift: bool = False
     normalized_changes: list[str] = field(default_factory=list)
 
 
@@ -234,6 +235,7 @@ def compile_script(
     for idx, piece in enumerate(pieces):
         tags, unknown = extract_tags(piece)
         high_var = any(t in HIGH_VARIANCE_TAGS for t in tags)
+        emotion_count = sum(1 for t in tags if t in VALID_EMOTION_TAGS)
         compiled.append(
             CompiledChunk(
                 text=piece,
@@ -241,6 +243,7 @@ def compile_script(
                 unknown_tags=unknown,
                 is_high_variance=high_var,
                 is_opening_beat=(idx == 0),
+                has_multi_emotion_shift=(emotion_count >= 2),
                 normalized_changes=changes if idx == 0 else [],
             )
         )

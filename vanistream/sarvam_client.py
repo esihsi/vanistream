@@ -57,6 +57,9 @@ class TTSResult:
     transport: str  # rest | stream | mock
     ttfa_ms: float
     total_ms: float
+    pcm_ttfa_ms: float | None = None
+    first_chunk_bytes: int = 0
+    chunk_count: int = 1
     request_id: str | None = None
     warnings: list[str] = field(default_factory=list)
 
@@ -421,7 +424,12 @@ class SarvamClient:
         )
         t0 = time.perf_counter()
         ttfa_ms: float | None = None
+        pcm_ttfa_ms: float | None = None
+        first_chunk_bytes = 0
+        total_bytes = 0
+        chunk_count = 0
         chunks: list[bytes] = []
+        wav_header_bytes = 44 if use_codec == "wav" else 0
         try:
             async with self._client.stream(
                 "POST", "/text-to-speech/stream", json=payload, timeout=timeout
@@ -438,13 +446,20 @@ class SarvamClient:
                 async for chunk in resp.aiter_bytes():
                     if not chunk:
                         continue
+                    now_ms = (time.perf_counter() - t0) * 1000.0
+                    chunk_count += 1
                     if ttfa_ms is None:
-                        ttfa_ms = (time.perf_counter() - t0) * 1000.0
+                        ttfa_ms = now_ms
+                        first_chunk_bytes = len(chunk)
+                    total_bytes += len(chunk)
+                    if pcm_ttfa_ms is None and total_bytes > wav_header_bytes:
+                        pcm_ttfa_ms = now_ms
                     chunks.append(chunk)
         except httpx.TimeoutException as exc:
             raise SarvamAPIError(f"TTS stream timeout after {timeout}s for {model}", status_code=504) from exc
 
         total_ms = (time.perf_counter() - t0) * 1000.0
+        final_ttfa = round(ttfa_ms if ttfa_ms is not None else total_ms, 1)
         return TTSResult(
             audio_bytes=b"".join(chunks),
             codec=use_codec,
@@ -452,8 +467,11 @@ class SarvamClient:
             model=model,
             speaker=speaker,
             transport="stream",
-            ttfa_ms=round(ttfa_ms if ttfa_ms is not None else total_ms, 1),
+            ttfa_ms=final_ttfa,
             total_ms=round(total_ms, 1),
+            pcm_ttfa_ms=round(pcm_ttfa_ms if pcm_ttfa_ms is not None else final_ttfa, 1),
+            first_chunk_bytes=first_chunk_bytes,
+            chunk_count=chunk_count,
             request_id=_extract_request_id(headers),
             warnings=_parse_warnings(headers),
         )
