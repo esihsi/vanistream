@@ -356,43 +356,105 @@
       return out;
     }
 
+    let playGen = 0, nextStart = 0, playChain = Promise.resolve(), gapMs = 0;
+    let segIndex = null, segGain = 1, refRms = 0, held = [], heldSec = 0;
+
     function stopAllAudio() {
+      playGen++;
       playingSources.forEach((s) => { try { s.stop(); } catch (_) {} });
       playingSources = [];
+      nextStart = 0;
+      gapMs = 0;
+      segIndex = null; segGain = 1; refRms = 0; held = []; heldSec = 0;
+      playChain = Promise.resolve();
     }
 
-    async function playCrossfadedQueue(segments) {
-      stopAllAudio();
-      if (!segments.length) return;
-      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      if (audioCtx.state === "suspended") await audioCtx.resume();
-
-      let nextStart = audioCtx.currentTime + 0.04;
-      const fadeSec = 0.045;
-      for (let i = 0; i < segments.length; i++) {
-        try {
-          const buf = await audioCtx.decodeAudioData(b64ToBytes(segments[i].audio_b64).buffer.slice(0));
-          const src = audioCtx.createBufferSource();
-          const gain = audioCtx.createGain();
-          src.buffer = buf;
-          src.connect(gain);
-          gain.connect(audioCtx.destination);
-
-          const startAt = Math.max(audioCtx.currentTime, i === 0 ? nextStart : nextStart - fadeSec);
-          if (i > 0) {
-            gain.gain.setValueAtTime(0.0, startAt);
-            gain.gain.linearRampToValueAtTime(1.0, startAt + fadeSec);
-          } else {
-            gain.gain.setValueAtTime(1.0, startAt);
-          }
-          src.start(startAt);
-          nextStart = startAt + buf.duration;
-          playingSources.push(src);
-        } catch (err) {
-          console.warn("Web Audio decode skipped:", err);
-        }
+    // RMS of the audible samples only, so leading silence doesn't skew the gain.
+    function loudness(data) {
+      let sum = 0, n = 0, peak = 0;
+      for (const v of data) {
+        const a = Math.abs(v);
+        if (a > 0.008) { sum += v * v; n++; }
+        if (a > peak) peak = a;
       }
+      return { rms: n ? Math.sqrt(sum / n) : 0, peak };
     }
+
+    // Put one buffer on the timeline. A new segment crossfades in and is level-matched.
+    function schedule(buf, newSegment) {
+      const fade = 0.045;
+      const first = nextStart === 0;
+      const now = audioCtx.currentTime + 0.02;
+      if (newSegment) {
+        const { rms, peak } = loudness(buf.getChannelData(0));
+        if (!refRms) refRms = rms;
+        segGain = rms && refRms ? Math.min(2, Math.max(0.5, refRms / rms)) : 1;
+        if (peak * segGain > 0.95) segGain = 0.95 / peak;
+      }
+      const overlap = newSegment && !first ? fade : 0;
+      const startAt = first ? now : Math.max(now, nextStart - overlap);
+      if (!first) gapMs += Math.max(0, now - nextStart) * 1000;
+      const src = audioCtx.createBufferSource();
+      const gain = audioCtx.createGain();
+      src.buffer = buf;
+      src.connect(gain).connect(audioCtx.destination);
+      if (overlap) {
+        gain.gain.setValueAtTime(0, startAt);
+        gain.gain.linearRampToValueAtTime(segGain, startAt + fade);
+      } else {
+        gain.gain.setValueAtTime(segGain, startAt);
+      }
+      src.start(startAt);
+      nextStart = startAt + buf.duration;
+      playingSources.push(src);
+    }
+
+    function flushHeld() {
+      if (!held.length) return;
+      const rate = held[0].rate;
+      const buf = audioCtx.createBuffer(1, held.reduce((n, h) => n + h.data.length, 0), rate);
+      let at = 0;
+      for (const h of held) { buf.getChannelData(0).set(h.data, at); at += h.data.length; }
+      const isNew = held[0].isNew;
+      held = []; heldSec = 0;
+      schedule(buf, isNew);
+    }
+
+    // Streamed PCM: hold a small cushion against jitter, then schedule back to back.
+    function enqueueChunk(evt) {
+      const bytes = b64ToBytes(evt.pcm_b64);
+      const pcm = new DataView(bytes.buffer);
+      const ch = evt.channels;
+      const data = new Float32Array(bytes.length / (2 * ch));
+      for (let i = 0; i < data.length; i++) data[i] = pcm.getInt16(i * 2 * ch, true) / 32768; // first channel
+      const gen = playGen;
+      playChain = playChain.then(() => {
+        if (gen !== playGen) return;
+        const isNew = evt.index !== segIndex;
+        if (isNew) { flushHeld(); segIndex = evt.index; }
+        held.push({ data, rate: evt.sample_rate, isNew });
+        heldSec += data.length / evt.sample_rate;
+        // Bigger cushion at a segment start or when the speaker has run dry.
+        const dry = held[0].isNew || nextStart <= audioCtx.currentTime;
+        if (heldSec >= (dry ? 0.25 : 0.1)) flushHeld();
+      });
+    }
+
+    // Segment finished: flush the tail, or play the whole clip if it wasn't streamed (cache, REST).
+    function enqueueAudio(seg) {
+      const gen = playGen;
+      playChain = playChain.then(async () => {
+        if (gen !== playGen) return;
+        flushHeld();
+        if (seg.streamed) return;
+        const buf = await audioCtx.decodeAudioData(b64ToBytes(seg.audio_b64).buffer);
+        if (gen !== playGen) return;
+        segIndex = seg.index;
+        schedule(buf, true);
+      }).catch((err) => console.warn("Web Audio decode skipped:", err));
+    }
+
+    const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
     function setMode(mode) {
       selectedMode = mode;
@@ -461,7 +523,7 @@
 
       const probs = evt.emotion_probabilities || {};
       const rows = Object.entries(probs).sort((a, b) => b[1] - a[1]).map(([k, v]) =>
-        `<div class="prob-bar"><span>${k}</span><div class="prob-track"><div class="prob-fill" style="width:${Math.round(v*100)}%"></div></div><span>${(v*100).toFixed(0)}%</span></div>`
+        `<div class="prob-bar"><span>${esc(k)}</span><div class="prob-track"><div class="prob-fill" style="width:${Math.round(v*100)}%"></div></div><span>${(v*100).toFixed(0)}%</span></div>`
       ).join("");
       $("prismBox").innerHTML = `
         <div class="muted" style="margin-bottom:8px">
@@ -475,11 +537,11 @@
       const box = $("segments");
       if (box.querySelector(".muted")) box.innerHTML = "";
       const isPro = evt.model && evt.model.includes("pro");
-      const warnTags = (evt.warnings || []).map((w) => `<span class="tag warn">⚠ ${w}</span>`).join(" ");
+      const warnTags = (evt.warnings || []).map((w) => `<span class="tag warn">⚠ ${esc(w)}</span>`).join(" ");
       const ac = evt.acoustic;
       const acStr = ac ? `dur=${ac.duration_sec}s · rms=${ac.rms_dbfs}dBFS · ${ac.chars_per_sec} ch/s` : "";
       const anomalies = ac && ac.anomalies && ac.anomalies.length
-        ? ac.anomalies.map((a) => `<span class="tag warn">${a}</span>`).join(" ")
+        ? ac.anomalies.map((a) => `<span class="tag warn">${esc(a)}</span>`).join(" ")
         : "";
       const el = document.createElement("div");
       el.className = "seg";
@@ -487,14 +549,14 @@
       el.innerHTML = `
         <div class="seg-head">
           <div>
-            <span class="tag ${isPro ? "pro" : "flash"}">${evt.segment}</span>
-            <span class="tag">${evt.model} (${evt.transport})</span>
+            <span class="tag ${isPro ? "pro" : "flash"}">${esc(evt.segment)}</span>
+            <span class="tag">${esc(evt.model)} (${esc(evt.transport)})</span>
             ${evt.cache_hit ? `<span class="tag cache">CACHE HIT</span>` : ""}
             ${evt.degraded_reason ? `<span class="tag warn">${evt.degraded_reason}</span>` : ""}
           </div>
           <div>TTFA ${Math.round(evt.ttfa_ms)} ms</div>
         </div>
-        <div>${evt.text.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</div>
+        <div>${esc(evt.text)}</div>
         <div class="muted" style="margin-top:4px">${acStr} ${evt.request_id ? `· req=${evt.request_id}` : ""}</div>
         <div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">${warnTags}${anomalies}</div>
         <audio controls src="${src}"></audio>
@@ -507,6 +569,9 @@
       if (!text) return;
       if (activeAbort) activeAbort.abort();
       stopAllAudio();
+      // Unlock audio inside the click, before any await (autoplay policy).
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      audioCtx.resume();
 
       activeAbort = new AbortController();
       $("runBtn").disabled = true;
@@ -517,7 +582,6 @@
 
       const wfBars = [];
       let cursor = 0;
-      const audioSegments = [];
 
       try {
         const res = await fetch("/api/synthesize/stream", {
@@ -558,14 +622,15 @@
                 cursor += evt.llm_latency_ms;
                 renderWaterfall(wfBars, cursor + 300);
               }
+            } else if (evt.event === "audio_chunk") {
+              enqueueChunk(evt);
             } else if (evt.event === "audio_segment") {
               appendSegment(evt);
-              audioSegments.push(evt);
               const isPro = evt.model && evt.model.includes("pro");
               wfBars.push({
                 label: evt.segment,
                 start: cursor,
-                dur: evt.ttfa_ms || 1,
+                dur: evt.ttfa_ms || 1,  // time to first byte
                 color: evt.cache_hit ? "#10b981" : (isPro ? "#f59e0b" : "#22d3ee"),
               });
               const maxEnd = Math.max(...wfBars.map((b) => b.start + b.dur));
@@ -574,22 +639,22 @@
                 $("runwayBadge").textContent = `runway: ${evt.runway_margin_ms >= 0 ? "+" : ""}${Math.round(evt.runway_margin_ms)} ms`;
                 $("runwayBadge").className = "tag " + (evt.runway_margin_ms >= 0 ? "cache" : "warn");
               }
-              if (audioSegments.length === 1) playCrossfadedQueue([evt]);
-              else if (evt.stitched_b64) {
-                $("statusLine").textContent = "Pro Beat 2 arrived — RMS-matched crossfade ready!";
-              }
+              enqueueAudio(evt);
             } else if (evt.event === "turn_cancelled") {
               $("statusLine").textContent = `Turn ${evt.turn_id} cancelled upstream (barge-in).`;
             } else if (evt.event === "error") {
               $("statusLine").textContent = `Error: ${evt.message}`;
             } else if (evt.event === "turn_complete") {
+              const g = playGen;
+              playChain = playChain.then(() => { if (g === playGen) flushHeld(); });
               updateKPIs(evt.summary, evt.cache, evt.breaker);
               $("statusLine").textContent =
-                `Done · perceived TTFA=${Math.round(evt.telemetry.perceived_ttfa_ms)} ms · total=${Math.round(evt.telemetry.total_turn_ms)} ms`;
+                `Done · first audio=${Math.round(evt.telemetry.perceived_ttfa_ms)} ms · gaps=${Math.round(gapMs)} ms · total=${Math.round(evt.telemetry.total_turn_ms)} ms`;
               if (evt.telemetry.runway_margin_ms == null && selectedMode === "raw_pro") {
                 $("runwayBadge").textContent = `dead air: ${Math.round(evt.telemetry.perceived_ttfa_ms)} ms`;
                 $("runwayBadge").className = "tag warn";
               }
+              playChain.then(() => { $("statusLine").textContent = $("statusLine").textContent.replace(/gaps=\d+/, `gaps=${Math.round(gapMs)}`); });
               refreshReport();
             }
           }

@@ -24,7 +24,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 import httpx
 
@@ -399,6 +399,7 @@ class SarvamClient:
         loudness: float = 1.0,
         dict_id: str | None = None,
         timeout_sec: float | None = None,
+        on_chunk: Callable[[bytes], None] | None = None,
     ) -> TTSResult:
         """HTTP streaming synthesis (POST /text-to-speech/stream) measuring true byte TTFA.
 
@@ -455,6 +456,8 @@ class SarvamClient:
                     if pcm_ttfa_ms is None and total_bytes > wav_header_bytes:
                         pcm_ttfa_ms = now_ms
                     chunks.append(chunk)
+                    if on_chunk:
+                        on_chunk(chunk)
         except httpx.TimeoutException as exc:
             raise SarvamAPIError(f"TTS stream timeout after {timeout}s for {model}", status_code=504) from exc
 
@@ -628,8 +631,9 @@ class MockSarvamClient:
         loudness: float = 1.0,
         dict_id: str | None = None,
         timeout_sec: float | None = None,
+        on_chunk: Callable[[bytes], None] | None = None,
     ) -> TTSResult:
-        return await self.tts_rest(
+        res = await self.tts_rest(
             text=text,
             model=model,
             speaker=speaker,
@@ -642,3 +646,8 @@ class MockSarvamClient:
             dict_id=dict_id,
             timeout_sec=timeout_sec,
         )
+        if on_chunk:
+            for start in range(0, len(res.audio_bytes), 8192):
+                on_chunk(res.audio_bytes[start : start + 8192])
+                await asyncio.sleep(0.01)
+        return res

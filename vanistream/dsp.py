@@ -53,6 +53,60 @@ def wav_bytes_to_array(wav_bytes: bytes) -> tuple[np.ndarray, int]:
     return data, sample_rate
 
 
+class WavPCMStream:
+    """Incrementally strip the WAV container from a byte stream, yielding whole 16-bit frames."""
+
+    def __init__(self) -> None:
+        self._buf = b""
+        self._left: int | None = None  # bytes remaining in the data chunk
+        self.sample_rate = 0
+        self.channels = 1
+        self.supported = True
+
+    def feed(self, chunk: bytes) -> bytes:
+        if not self.supported:
+            return b""
+        self._buf += chunk
+        if self._left is None and not self._read_header():
+            return b""
+        frame = 2 * self.channels
+        n = min(len(self._buf), self._left)
+        n -= n % frame
+        out, self._buf = self._buf[:n], self._buf[n:]
+        self._left -= n
+        return out
+
+    def _read_header(self) -> bool:
+        buf = self._buf
+        if len(buf) < 12:
+            return False
+        if buf[:4] != b"RIFF" or buf[8:12] != b"WAVE":
+            self.supported = False
+            return False
+        pos = 12
+        while len(buf) >= pos + 8:
+            name, size = buf[pos : pos + 4], int.from_bytes(buf[pos + 4 : pos + 8], "little")
+            if name == b"data":
+                if not self.sample_rate:
+                    self.supported = False
+                    return False
+                # Streaming encoders often don't know the length up front.
+                self._left = size if 0 < size < 0x7FFFFFFF else 1 << 62
+                self._buf = buf[pos + 8 :]
+                return True
+            if len(buf) < pos + 8 + size:
+                return False
+            if name == b"fmt ":
+                fmt = buf[pos + 8 : pos + 8 + size]
+                self.channels = int.from_bytes(fmt[2:4], "little")
+                self.sample_rate = int.from_bytes(fmt[4:8], "little")
+                if int.from_bytes(fmt[14:16], "little") != 16 or not self.channels:
+                    self.supported = False
+                    return False
+            pos += 8 + size + (size & 1)
+        return False
+
+
 def array_to_wav_bytes(samples: np.ndarray, sample_rate: int) -> bytes:
     """Encode float32 mono array in [-1, 1] into 16-bit PCM WAV bytes."""
     clipped = np.clip(samples, -1.0, 1.0)

@@ -20,10 +20,12 @@ class CacheKeySpec:
     codec: str = "wav"
     sample_rate: int = 22050
     dict_id: str | None = None
+    backend: str = ""
 
     def digest(self) -> str:
         payload = json.dumps(
             {
+                "backend": self.backend,
                 "model": self.model,
                 "speaker": self.speaker,
                 "language_code": self.language_code,
@@ -75,7 +77,7 @@ class AudioCache:
         return round(self.hits / total, 4) if total else 0.0
 
     def stats(self) -> dict[str, int | float]:
-        files = list(self.cache_dir.glob("*.*"))
+        files = list(f for f in self.cache_dir.glob("*.*") if f.suffix not in (".jsonl", ".tmp"))
         return {
             "hits": self.hits,
             "misses": self.misses,

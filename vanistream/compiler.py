@@ -26,7 +26,9 @@ TAG_PATTERN = re.compile(r"</?([a-zA-Z_]+)>|\[([A-Z_]+)\]")
 # Matches sentence-ending punctuation (including Indic danda ।) plus optional closing tag
 SENTENCE_SPLIT_RE = re.compile(r"([.!?।](?:</[a-zA-Z_]+>)?)\s+")
 DATE_SLASH_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})\b")
-RUPEE_RE = re.compile(r"₹\s?([\d,]+(?:\.\d{1,2})?)")
+RUPEE_RE = re.compile(r"₹\s?(\d[\d,]*(?:\.\d+)?(?:\s?(?:lakh|crore|thousand|लाख|करोड़|हज़ार)(?!\w))?)")
+DATE_BEFORE_RE = re.compile(r"(?:\b(?:on|date|dated|for|by|till|until|from|before|after)|तारीख)\s*:?\s*$", re.I)
+DATE_AFTER_RE = re.compile(r"\s*(?:को|तक|से पहले|/\d{2,4})")
 
 MONTH_NAMES = {
     1: "January",
@@ -111,7 +113,10 @@ def normalize_text(
     # Expand dd/mm slash dates (e.g., 3/11 -> 3 November)
     def _replace_date(match: re.Match[str]) -> str:
         day, month = int(match.group(1)), int(match.group(2))
-        if 1 <= day <= 31 and 1 <= month <= 12:
+        # "24/7" and "3/4 cup" are not dates: require a date cue around the match.
+        before, after = match.string[: match.start()], match.string[match.end() :]
+        cued = DATE_BEFORE_RE.search(before) or DATE_AFTER_RE.match(after)
+        if cued and 1 <= day <= 31 and 1 <= month <= 12:
             replacement = f"{day} {MONTH_NAMES[month]}"
             changes.append(f"date:{match.group(0)}->{replacement}")
             return replacement
@@ -205,6 +210,22 @@ def _force_split_long_sentence(sentence: str, max_chars: int) -> list[str]:
     return chunks
 
 
+def _balance_tags(pieces: list[str]) -> list[str]:
+    """Close open emotion tags at the end of each chunk and reopen them in the next."""
+    open_tags: list[str] = []
+    out: list[str] = []
+    for piece in pieces:
+        prefix = "".join(f"<{t}>" for t in open_tags)
+        for m in re.finditer(r"<(/?)([a-zA-Z_]+)>", piece):
+            closing, tag = m.group(1), m.group(2)
+            if not closing:
+                open_tags.append(tag)
+            elif tag in open_tags:
+                open_tags.remove(tag)
+        out.append(prefix + piece + "".join(f"</{t}>" for t in reversed(open_tags)))
+    return out
+
+
 def compile_script(
     text: str,
     language_code: str = "hi-IN",
@@ -228,6 +249,8 @@ def compile_script(
             pieces[-1] = f"{pieces[-1]} {sent}"
             continue
         pieces.extend(_force_split_long_sentence(sent, max_chars=max_chars))
+
+    pieces = _balance_tags(pieces)
 
     # Pack adjacent tiny sentences into a single beat when they stay well under limit
     # and don't mix plain + high-variance tags.
@@ -342,6 +365,9 @@ def split_flash_and_pro_beats(
         return empty, []
 
     first = beats[0]
+    if first.tags and len(beats) == 1:
+        # A one-sentence acted line: a neutral runway would leave Pro nothing to perform.
+        return CompiledChunk(text="", is_opening_beat=True), beats
     flash_opener = CompiledChunk(
         text=strip_tags(first.text),
         tags=[],
