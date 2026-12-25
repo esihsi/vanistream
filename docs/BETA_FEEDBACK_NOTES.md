@@ -98,6 +98,22 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
 
 ---
 
+## Finding 8 — Severe slow/degraded cadence (`11.03s` for 8 words, `4.26 ch/s`) + incomplete tag warnings
+- **Model / Lang:** `bulbul:v4-pro`, `hi-IN`
+- **Reproducible `request_id`:** `20261225_e7d70948-d9c7-4186-81d6-dc06724b5741`
+- **Input:** `<whisper><fear><sigh>उस <happy>पुराने मंदिर में कुछ अजीब आवाज़ें आ रही थीं।</whisper> </happy></sigh></fear>`
+- **Measured output:** `dur=11.03s`, `rms=-19.58 dBFS`, **`4.26 ch/s`** (normal Hindi speech is ~10–16 ch/s; this 47-char sentence should take ~3–4s, **~3× slower than normal**).
+- **Ear check:** Output sound at the end was noticeably degraded / stretched with bad slow cadence.
+- **Captured `x-tts-warnings`:** `conflicting tags '<whisper> <fear>' resolved to '<fear>'`
+- **Gaps observed:**
+  1. **No warning** for invalid angle-bracket `<sigh>` (expected `[SIGH]`).
+  2. **No warning** for `<happy>` conflicting/cross-closing with `</whisper> </happy></sigh></fear>`.
+  3. **No duration/cadence anomaly warning** even though an 8-word sentence stretched to `11.03s` (`4.26 ch/s`).
+- **Suggestion:** Emit warnings for unknown/malformed tag syntax (`<sigh>` vs `[SIGH]`), cross-closed tags, and abnormally low speech rate (< 5.5 ch/s). Also consider checking whether `<fear>` + malformed sound tags destabilize end-of-sequence stopping on `bulbul:v4-pro`.
+- **Follow-up for VaniStream:** Raise `too_slow_possible_babble_or_silence` threshold in `dsp.py` from `3.5` to `5.5 ch/s` so this class of slow-cadence failure is flagged automatically (and auto-normalize `<sigh>`/`<laugh>`/`<cry>`/`<cough>` → `[TAG]`).
+
+---
+
 ## Positive Signals
 - `POST /text-to-speech/stream` is enabled and fast on `bulbul:v4-pro` (`809–814 ms` total for `~8.6s` audio ≈ `10.6×` real-time on warm sockets).
 - `sarvam-prism` routed Devanagari + inline tags accurately (`pro_prob=0.9579`, `emotion=whisper`, `acting_score=3.434`) in `103.5 ms` warm (`175.7 ms` cold).
