@@ -12,6 +12,7 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   - `20261225_f183bbd9-84a1-435f-8ab6-0e1f862b1d10` (`/text-to-speech/stream`): `clipped=6`, `crest=21.8 dB`, `rms=-21.8 dBFS`, `dur=8.66s`, `warn=[]`
   - `20261225_957931fa-775a-4c77-ac4c-2d8467b526b4` (`/text-to-speech` REST): flagged `peak_clipping`, `rms=-19.1 dBFS`, `dur=8.74s`, `warn=[]`
   - `20261225_604266a4-481f-4e63-9295-d9f5e0620f23` (`/text-to-speech/stream`, isolated `<angry>`): `clipped=1`, `crest=17.1 dB`, `rms=-17.1 dBFS`, `warn=[]`
+  - `20261225_fc557863-f738-4c7d-8d7b-563a7b1cafd0` (clean `<happy>` + `[LAUGH]`, Hinglish + `1250 rupees`): `peak_clipping`, `rms=-17.83 dBFS`, `dur=7.78s`, `8.23 ch/s`, `warn=[]` — **proves clipping is not limited to `<angry>` or malformed tags**
 - **500 ms windowed profile (`20261225_f183bbd9-84a1-435f-8ab6-0e1f862b1d10`):**
   - `0.0s–5.0s` (`<whisper>`): `-23.2` to `-29.4 dBFS` RMS (peaks `-4.7` to `-12.2 dBFS`)
   - `5.0s–6.5s` (`[SIGH]` / pause): `-32.8` / `-41.0 dBFS`
