@@ -1,0 +1,623 @@
+"""Async Sarvam API client covering all 4 products with header-level telemetry.
+
+Uses `httpx.AsyncClient` directly (instead of hiding behind the blocking SDK) so
+VaniStream can:
+  1. Measure exact byte-level Time-to-First-Audio (TTFA) on `/text-to-speech/stream`
+  2. Capture `x-tts-warnings`, `x-request-id`, and `retry-after` response headers
+  3. Abort an upstream HTTP stream instantaneously on user barge-in (`asyncio.CancelledError`)
+  4. Run in full offline Demo/Mock mode when `SARVAM_API_KEY` is absent
+
+API endpoints verified against docs.sarvam.ai:
+  - Decisions (Sarvam Prism): POST /v2/systemone
+  - Chat (Sarvam 105B):       POST /v2/chat/completions
+  - STT (Saaras v4):          POST /speech-to-text (multipart)
+  - TTS REST (Bulbul):        POST /text-to-speech
+  - TTS Stream (Bulbul):      POST /text-to-speech/stream
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import re
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterator
+
+import httpx
+
+from .compiler import validate_codec_sample_rate
+from .config import Settings
+from .dsp import generate_demo_wav
+
+
+@dataclass
+class PrismDecision:
+    route_to_pro_prob: float
+    emotion: str
+    emotion_probabilities: dict[str, float]
+    acting_score: float
+    latency_ms: float
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def should_use_pro(self) -> bool:
+        return self.route_to_pro_prob >= 0.55
+
+
+@dataclass
+class TTSResult:
+    audio_bytes: bytes
+    codec: str
+    sample_rate: int
+    model: str
+    speaker: str
+    transport: str  # rest | stream | mock
+    ttfa_ms: float
+    total_ms: float
+    request_id: str | None = None
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class STTResult:
+    transcript: str
+    language_code: str
+    latency_ms: float
+    request_id: str | None = None
+
+
+class SarvamAPIError(RuntimeError):
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+        retry_after_sec: float | None = None,
+        request_id: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after_sec = retry_after_sec
+        self.request_id = request_id
+
+
+def _parse_warnings(headers: httpx.Headers, body: dict[str, Any] | None = None) -> list[str]:
+    warnings: list[str] = []
+    header_val = headers.get("x-tts-warnings") or headers.get("X-TTS-Warnings")
+    if header_val:
+        try:
+            parsed = json.loads(header_val)
+            if isinstance(parsed, list):
+                warnings.extend(str(w) for w in parsed)
+            else:
+                warnings.append(str(parsed))
+        except Exception:
+            warnings.extend(part.strip() for part in header_val.split(",") if part.strip())
+    if body and isinstance(body, dict):
+        body_warnings = body.get("warnings")
+        if isinstance(body_warnings, list):
+            warnings.extend(str(w) for w in body_warnings)
+        elif isinstance(body_warnings, str) and body_warnings.strip():
+            warnings.append(body_warnings.strip())
+    # Deduplicate while preserving order
+    return list(dict.fromkeys(warnings))
+
+
+def _parse_retry_after(headers: httpx.Headers) -> float | None:
+    raw = headers.get("retry-after")
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return None
+
+
+def _extract_request_id(headers: httpx.Headers, body: dict[str, Any] | None = None) -> str | None:
+    if body and isinstance(body, dict) and body.get("request_id"):
+        return str(body["request_id"])
+    return headers.get("x-request-id") or headers.get("request-id")
+
+
+class SarvamClient:
+    """Async HTTP client for Sarvam's 4 core APIs used by VaniStream."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._client = httpx.AsyncClient(
+            base_url=settings.api_base_url,
+            headers={"api-subscription-key": settings.sarvam_api_key},
+            timeout=httpx.Timeout(settings.pro_timeout_sec, connect=10.0),
+        )
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def decide_routing(self, text: str) -> PrismDecision:
+        """Call Sarvam Prism (POST /v2/systemone) to route Flash vs Pro in ~44ms."""
+        payload = {
+            "model": self.settings.prism_model,
+            "state": text,
+            "questions": {
+                "needs_pro_acting": {
+                    "type": "noul",
+                    "instructions": (
+                        "Would this conversational response meaningfully benefit from expressive "
+                        "acting (whispers, sighs, laughs, anger, suspense, storytelling) instead "
+                        "of a neutral fast assistant voice?"
+                    ),
+                    "criteria": {
+                        "true": "Emotional, dramatic, playful, suspenseful, sarcastic, comforting, or storytelling turn.",
+                        "false": "Factual, transactional, short confirmation, status update, or utilitarian reply.",
+                    },
+                },
+                "emotion_profile": {
+                    "type": "choice",
+                    "instructions": "Select the single best expressive delivery tone for this turn.",
+                    "criteria": {
+                        "neutral": "Calm, crisp, informative assistant tone",
+                        "happy": "Warm, upbeat, playful, or celebratory",
+                        "whisper": "Secretive, intimate, suspenseful, or hushed aside",
+                        "sad": "Empathetic, somber, sighing, or regretful",
+                        "angry": "Frustrated, stern, dramatic tension, or scolding",
+                        "fear": "Anxious, nervous, startled, or urgent",
+                    },
+                },
+                "acting_intensity": {
+                    "type": "score",
+                    "instructions": "Rate how much vocal acting value this line carries.",
+                    "criteria": [
+                        "flat_factual",
+                        "light_warmth",
+                        "conversational_color",
+                        "strong_emotion",
+                        "full_dramatic_scene",
+                    ],
+                },
+            },
+        }
+        t0 = time.perf_counter()
+        resp = await self._client.post("/v2/systemone", json=payload, timeout=15.0)
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        if resp.status_code >= 400:
+            raise SarvamAPIError(
+                f"Sarvam Prism failed ({resp.status_code}): {resp.text[:300]}",
+                status_code=resp.status_code,
+                retry_after_sec=_parse_retry_after(resp.headers),
+                request_id=_extract_request_id(resp.headers),
+            )
+        data = resp.json()
+        answers = data.get("answers", {})
+        noul = float(answers.get("needs_pro_acting", {}).get("noul", 0.5))
+        emo_block = answers.get("emotion_profile", {})
+        emotion = str(emo_block.get("choice", "neutral"))
+        emo_probs = {k: float(v) for k, v in emo_block.get("probabilities", {}).items()}
+        score = float(answers.get("acting_intensity", {}).get("score", 2.0))
+        return PrismDecision(
+            route_to_pro_prob=round(noul, 4),
+            emotion=emotion,
+            emotion_probabilities=emo_probs,
+            acting_score=round(score, 3),
+            latency_ms=round(latency_ms, 1),
+            raw=data,
+        )
+
+    async def compose_two_beat_reply(
+        self,
+        user_text: str,
+        emotion: str,
+        language_code: str,
+        use_pro_tags: bool,
+    ) -> tuple[str, str, float]:
+        """Use Sarvam 105B Conversations to return (opener_sentence, expressive_beat, latency_ms)."""
+        tag_instruction = (
+            "Write 'beat2' (under 360 chars) with subtle expressive acting using ONLY valid tags: "
+            "<happy>, <sad>, <angry>, <fear>, <whisper>, <shout>, [LAUGH], [SIGH]. "
+            "Close emotion tags like </whisper>. Write Indian words/places in native script."
+            if use_pro_tags
+            else "Write 'beat2' (under 240 chars) in a natural, crisp tone with NO emotion tags."
+        )
+        system_prompt = (
+            "You are VaniStream, a real-time Indian voice director & conversational partner. "
+            f"Respond in natural code-mixed style matching language_code='{language_code}' "
+            "(keep Indic words in native script, e.g. Devanagari for Hindi). "
+            "Return STRICT JSON with exactly two string keys: 'opener' and 'beat2'. "
+            "'opener' MUST be a full natural setup sentence (8-16 words, NO tags) that takes ~3-4s to speak "
+            "so the second expressive audio chunk has runway to load. "
+            f"Target tone: {emotion}. {tag_instruction}"
+        )
+        payload = {
+            "model": self.settings.llm_model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_text},
+            ],
+            "temperature": 0.65,
+            "max_tokens": 350,
+            "response_format": {"type": "json_object"},
+        }
+        t0 = time.perf_counter()
+        resp = await self._client.post("/v2/chat/completions", json=payload, timeout=25.0)
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        if resp.status_code >= 400:
+            raise SarvamAPIError(
+                f"Sarvam 105B failed ({resp.status_code}): {resp.text[:300]}",
+                status_code=resp.status_code,
+                request_id=_extract_request_id(resp.headers),
+            )
+        data = resp.json()
+        content = data["choices"][0]["message"]["content"]
+        try:
+            parsed = json.loads(content)
+            opener = str(parsed.get("opener", "")).strip()
+            beat2 = str(parsed.get("beat2", "")).strip()
+        except Exception:
+            opener = content.strip()
+            beat2 = ""
+        return opener, beat2, round(latency_ms, 1)
+
+    async def transcribe(
+        self,
+        audio_bytes: bytes,
+        filename: str = "input.wav",
+        language_code: str = "unknown",
+        mode: str = "codemix",
+    ) -> STTResult:
+        """Transcribe live user voice using Saaras v4."""
+        t0 = time.perf_counter()
+        files = {"file": (filename, audio_bytes, "audio/wav")}
+        data = {
+            "model": self.settings.stt_model,
+            "language_code": language_code,
+            "mode": mode,
+        }
+        resp = await self._client.post("/speech-to-text", files=files, data=data, timeout=25.0)
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        if resp.status_code >= 400:
+            raise SarvamAPIError(
+                f"Saaras failed ({resp.status_code}): {resp.text[:300]}",
+                status_code=resp.status_code,
+                retry_after_sec=_parse_retry_after(resp.headers),
+                request_id=_extract_request_id(resp.headers),
+            )
+        body = resp.json()
+        return STTResult(
+            transcript=str(body.get("transcript", "")).strip(),
+            language_code=str(body.get("language_code") or language_code),
+            latency_ms=round(latency_ms, 1),
+            request_id=_extract_request_id(resp.headers, body),
+        )
+
+    def _build_tts_payload(
+        self,
+        *,
+        text: str,
+        model: str,
+        speaker: str,
+        language_code: str,
+        codec: str,
+        sample_rate: int,
+        pace: float = 1.0,
+        pitch: float = 0.0,
+        loudness: float = 1.0,
+        dict_id: str | None = None,
+    ) -> dict[str, Any]:
+        norm_codec, norm_sr = validate_codec_sample_rate(codec, sample_rate)
+        payload: dict[str, Any] = {
+            "text": text,
+            "model": model,
+            "speaker": speaker,
+            "language_code": language_code,
+            "output_audio_codec": norm_codec,
+            "speech_sample_rate": norm_sr,
+            "pace": pace,
+            "pitch": pitch,
+            "loudness": loudness,
+        }
+        if dict_id:
+            payload["dict_id"] = dict_id
+        return payload
+
+    async def tts_rest(
+        self,
+        *,
+        text: str,
+        model: str,
+        speaker: str,
+        language_code: str,
+        codec: str | None = None,
+        sample_rate: int | None = None,
+        pace: float = 1.0,
+        pitch: float = 0.0,
+        loudness: float = 1.0,
+        dict_id: str | None = None,
+        timeout_sec: float | None = None,
+    ) -> TTSResult:
+        """One-shot REST synthesis (POST /text-to-speech) capturing warnings + request_id."""
+        use_codec = codec or self.settings.audio_codec
+        use_sr = sample_rate or self.settings.sample_rate
+        payload = self._build_tts_payload(
+            text=text,
+            model=model,
+            speaker=speaker,
+            language_code=language_code,
+            codec=use_codec,
+            sample_rate=use_sr,
+            pace=pace,
+            pitch=pitch,
+            loudness=loudness,
+            dict_id=dict_id if dict_id is not None else self.settings.dict_id,
+        )
+        timeout = timeout_sec or (
+            self.settings.pro_timeout_sec if "pro" in model else self.settings.flash_timeout_sec
+        )
+        t0 = time.perf_counter()
+        try:
+            resp = await self._client.post("/text-to-speech", json=payload, timeout=timeout)
+        except httpx.TimeoutException as exc:
+            raise SarvamAPIError(f"TTS timeout after {timeout}s for {model}", status_code=504) from exc
+        total_ms = (time.perf_counter() - t0) * 1000.0
+        if resp.status_code >= 400:
+            raise SarvamAPIError(
+                f"TTS REST failed ({resp.status_code}) on {model}: {resp.text[:300]}",
+                status_code=resp.status_code,
+                retry_after_sec=_parse_retry_after(resp.headers),
+                request_id=_extract_request_id(resp.headers),
+            )
+        body = resp.json()
+        audios = body.get("audios") or []
+        audio_bytes = base64.b64decode("".join(audios))
+        return TTSResult(
+            audio_bytes=audio_bytes,
+            codec=use_codec,
+            sample_rate=use_sr,
+            model=model,
+            speaker=speaker,
+            transport="rest",
+            ttfa_ms=round(total_ms, 1),
+            total_ms=round(total_ms, 1),
+            request_id=_extract_request_id(resp.headers, body),
+            warnings=_parse_warnings(resp.headers, body),
+        )
+
+    async def tts_stream(
+        self,
+        *,
+        text: str,
+        model: str,
+        speaker: str,
+        language_code: str,
+        codec: str | None = None,
+        sample_rate: int | None = None,
+        pace: float = 1.0,
+        pitch: float = 0.0,
+        loudness: float = 1.0,
+        dict_id: str | None = None,
+        timeout_sec: float | None = None,
+    ) -> TTSResult:
+        """HTTP streaming synthesis (POST /text-to-speech/stream) measuring true byte TTFA.
+
+        Cancelling the surrounding asyncio Task cleanly closes the HTTP stream so
+        barge-ins stop upstream work immediately.
+        """
+        use_codec = codec or self.settings.audio_codec
+        use_sr = sample_rate or self.settings.sample_rate
+        payload = self._build_tts_payload(
+            text=text,
+            model=model,
+            speaker=speaker,
+            language_code=language_code,
+            codec=use_codec,
+            sample_rate=use_sr,
+            pace=pace,
+            pitch=pitch,
+            loudness=loudness,
+            dict_id=dict_id if dict_id is not None else self.settings.dict_id,
+        )
+        timeout = timeout_sec or (
+            self.settings.pro_timeout_sec if "pro" in model else self.settings.flash_timeout_sec
+        )
+        t0 = time.perf_counter()
+        ttfa_ms: float | None = None
+        chunks: list[bytes] = []
+        try:
+            async with self._client.stream(
+                "POST", "/text-to-speech/stream", json=payload, timeout=timeout
+            ) as resp:
+                if resp.status_code >= 400:
+                    err_text = (await resp.aread()).decode("utf-8", errors="replace")
+                    raise SarvamAPIError(
+                        f"TTS stream failed ({resp.status_code}) on {model}: {err_text[:300]}",
+                        status_code=resp.status_code,
+                        retry_after_sec=_parse_retry_after(resp.headers),
+                        request_id=_extract_request_id(resp.headers),
+                    )
+                headers = resp.headers
+                async for chunk in resp.aiter_bytes():
+                    if not chunk:
+                        continue
+                    if ttfa_ms is None:
+                        ttfa_ms = (time.perf_counter() - t0) * 1000.0
+                    chunks.append(chunk)
+        except httpx.TimeoutException as exc:
+            raise SarvamAPIError(f"TTS stream timeout after {timeout}s for {model}", status_code=504) from exc
+
+        total_ms = (time.perf_counter() - t0) * 1000.0
+        return TTSResult(
+            audio_bytes=b"".join(chunks),
+            codec=use_codec,
+            sample_rate=use_sr,
+            model=model,
+            speaker=speaker,
+            transport="stream",
+            ttfa_ms=round(ttfa_ms if ttfa_ms is not None else total_ms, 1),
+            total_ms=round(total_ms, 1),
+            request_id=_extract_request_id(headers),
+            warnings=_parse_warnings(headers),
+        )
+
+
+class MockSarvamClient:
+    """Offline simulator so the UI, tests, and CI run without burning beta quota."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.simulated_pro_ttfa_ms: float = 2100.0
+        self.simulated_flash_ttfa_ms: float = 240.0
+        self.inject_429_once: bool = False
+        self.stream_calls_cancelled: int = 0
+
+    async def aclose(self) -> None:
+        return None
+
+    async def decide_routing(self, text: str) -> PrismDecision:
+        await asyncio.sleep(0.045)  # ~45ms realistic Prism latency
+        lower = text.lower()
+        dramatic_markers = [
+            "story", "कहानी", "whisper", "laugh", "scam", "dar", "डर",
+            "raat", "रात", "secret", "ghost", "भूत", "joke", "funny",
+            "angry", "गुस्सा", "cry", "रो", "suspense", "drama", "अरे",
+            "!", "<", "[",
+        ]
+        hit = sum(1 for m in dramatic_markers if m in lower)
+        if hit >= 2:
+            prob = 0.91
+            emotion = "whisper" if ("secret" in lower or "raat" in lower or "रात" in lower or "whisper" in lower) else "happy"
+            score = 3.6
+        elif hit == 1:
+            prob = 0.72
+            emotion = "happy" if ("joke" in lower or "funny" in lower or "laugh" in lower) else "whisper"
+            score = 2.8
+        else:
+            prob = 0.24
+            emotion = "neutral"
+            score = 1.1
+
+        probs = {
+            "neutral": round(max(0.02, 1.0 - prob), 3),
+            "happy": round(prob * 0.45 if emotion == "happy" else prob * 0.15, 3),
+            "whisper": round(prob * 0.55 if emotion == "whisper" else prob * 0.12, 3),
+            "sad": 0.04,
+            "angry": 0.03,
+            "fear": 0.03,
+        }
+        return PrismDecision(
+            route_to_pro_prob=prob,
+            emotion=emotion,
+            emotion_probabilities=probs,
+            acting_score=score,
+            latency_ms=45.0,
+        )
+
+    async def compose_two_beat_reply(
+        self,
+        user_text: str,
+        emotion: str,
+        language_code: str,
+        use_pro_tags: bool,
+    ) -> tuple[str, str, float]:
+        await asyncio.sleep(0.11)
+        if not use_pro_tags:
+            opener = "जी बिल्कुल, मैं आपको इसका सीधा और साफ़ जवाब अभी बताती हूँ।"
+            beat2 = f"आपका सवाल नोट कर लिया है: {user_text[:80]} — सब कुछ सही से तैयार है।"
+            return opener, beat2, 110.0
+
+        if emotion == "whisper":
+            opener = "सुनो यार, कल रात वाराणसी वाली ट्रेन में एक बहुत अजीब बात हुई।"
+            beat2 = "<whisper>जब अचानक लाइट बंद हुई, तो दरवाज़े के बाहर कोई धीमे से मेरा नाम ले रहा था...</whisper> [SIGH] फिर <angry>सब कुछ शांत हो गया!</angry>"
+        elif emotion == "happy":
+            opener = "अरे वाह, ये तो आज की सबसे मज़ेदार बात सुनी है मैंने!"
+            beat2 = "[LAUGH] सच बताऊँ तो <happy>मुझे तो लगा था तुम मज़ाक कर रहे हो,</happy> और अब देखो ₹1,250 भी बच गए!"
+        else:
+            opener = "अच्छा, ज़रा ध्यान से सुनो क्योंकि ये हिस्सा सबसे ज़रूरी है।"
+            beat2 = "<sad>कभी-कभी सब कुछ प्लान के हिसाब से नहीं चलता...</sad> [SIGH] लेकिन हम मिलकर इसका हल निकाल लेंगे।"
+        return opener, beat2, 110.0
+
+    async def transcribe(
+        self,
+        audio_bytes: bytes,
+        filename: str = "input.wav",
+        language_code: str = "unknown",
+        mode: str = "codemix",
+    ) -> STTResult:
+        await asyncio.sleep(0.18)
+        return STTResult(
+            transcript="अरे यार, रात की कोई suspense story सुनाओ!",
+            language_code="hi-IN",
+            latency_ms=180.0,
+            request_id=f"mock-stt-{uuid.uuid4().hex[:8]}",
+        )
+
+    async def tts_rest(
+        self,
+        *,
+        text: str,
+        model: str,
+        speaker: str,
+        language_code: str,
+        codec: str | None = None,
+        sample_rate: int | None = None,
+        pace: float = 1.0,
+        pitch: float = 0.0,
+        loudness: float = 1.0,
+        dict_id: str | None = None,
+        timeout_sec: float | None = None,
+    ) -> TTSResult:
+        is_pro = "pro" in model
+        delay_ms = self.simulated_pro_ttfa_ms if is_pro else self.simulated_flash_ttfa_ms
+        try:
+            await asyncio.sleep(delay_ms / 1000.0)
+        except asyncio.CancelledError:
+            self.stream_calls_cancelled += 1
+            raise
+        if is_pro and self.inject_429_once:
+            self.inject_429_once = False
+            raise SarvamAPIError("Simulated 429 Too Many Requests", status_code=429, retry_after_sec=15.0)
+        sr = sample_rate or self.settings.sample_rate
+        wav = generate_demo_wav(text, sample_rate=sr, base_freq_hz=260.0 if is_pro else 195.0)
+        warnings: list[str] = []
+        if is_pro and ("[CRY]" in text or "<lust>" in text):
+            warnings.append("high_variance_tag_unstable_in_preview")
+        return TTSResult(
+            audio_bytes=wav,
+            codec=codec or "wav",
+            sample_rate=sr,
+            model=model,
+            speaker=speaker,
+            transport="mock",
+            ttfa_ms=round(delay_ms, 1),
+            total_ms=round(delay_ms, 1),
+            request_id=f"mock-{uuid.uuid4().hex[:10]}",
+            warnings=warnings,
+        )
+
+    async def tts_stream(
+        self,
+        *,
+        text: str,
+        model: str,
+        speaker: str,
+        language_code: str,
+        codec: str | None = None,
+        sample_rate: int | None = None,
+        pace: float = 1.0,
+        pitch: float = 0.0,
+        loudness: float = 1.0,
+        dict_id: str | None = None,
+        timeout_sec: float | None = None,
+    ) -> TTSResult:
+        return await self.tts_rest(
+            text=text,
+            model=model,
+            speaker=speaker,
+            language_code=language_code,
+            codec=codec,
+            sample_rate=sample_rate,
+            pace=pace,
+            pitch=pitch,
+            loudness=loudness,
+            dict_id=dict_id,
+            timeout_sec=timeout_sec,
+        )

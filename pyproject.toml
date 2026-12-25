@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vanistream"
+version = "0.1.0"
+description = "Real-time Flash-to-Pro hybrid expressive TTS streaming runtime for Sarvam Bulbul v4 Pro, Saaras v4, Sarvam 105B, and Sarvam Prism."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "httpx>=0.27.0",
+    "pydantic>=2.7.0",
+    "python-dotenv>=1.0.1",
+    "python-multipart>=0.0.9",
+    "numpy>=1.26.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.0",
+    "pytest-asyncio>=0.23.0",
+]
+sdk = [
+    # Private beta access for bulbul:v4-pro uses the preview alpha SDK:
+    # pip install "sarvamai==0.1.54a1"
+    "sarvamai>=0.1.43",
+]
+
+[tool.setuptools.packages.find]
+include = ["vanistream*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

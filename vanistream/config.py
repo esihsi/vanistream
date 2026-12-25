@@ -1,0 +1,109 @@
+"""Environment-driven configuration for VaniStream."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+def _env_str(key: str, default: str) -> str:
+    return os.environ.get(key, default).strip()
+
+
+def _env_int(key: str, default: int) -> int:
+    raw = os.environ.get(key, "").strip()
+    return int(raw) if raw else default
+
+
+def _env_float(key: str, default: float) -> float:
+    raw = os.environ.get(key, "").strip()
+    return float(raw) if raw else default
+
+
+@dataclass(frozen=True)
+class Settings:
+    sarvam_api_key: str = ""
+    api_base_url: str = "https://api.sarvam.ai"
+    mode: str = "auto"  # auto | live | mock
+
+    # Sarvam model IDs
+    flash_model: str = "bulbul:v4-flash"
+    pro_model: str = "bulbul:v4-pro"
+    llm_model: str = "sarvam-105b-conversations"
+    prism_model: str = "sarvam-prism"
+    stt_model: str = "saaras:v4"
+
+    # Voice & language defaults
+    default_language: str = "hi-IN"
+    flash_speaker: str = "aparna_hi_customer"
+    pro_speaker: str = "aparna_hi_customer"
+    dict_id: str | None = None
+
+    # Transport & codec
+    pro_transport: str = "auto"  # auto | stream | rest
+    audio_codec: str = "wav"
+    sample_rate: int = 22050
+
+    # Production guardrails
+    pro_timeout_sec: float = 90.0
+    flash_timeout_sec: float = 20.0
+    prism_pro_threshold: float = 0.55
+    max_pro_chunk_chars: int = 480
+    cb_failure_threshold: int = 2
+    cb_cooldown_sec: float = 30.0
+    crossfade_ms: int = 45
+
+    # Persistence
+    cache_dir: Path = Path(".vanistream_cache")
+    telemetry_file: Path = Path(".vanistream_cache/telemetry.jsonl")
+
+    # Server
+    host: str = "0.0.0.0"
+    port: int = 8000
+
+    @property
+    def is_live(self) -> bool:
+        if self.mode == "mock":
+            return False
+        if self.mode == "live":
+            return True
+        return bool(self.sarvam_api_key)
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        dict_id = _env_str("VANISTREAM_DICT_ID", "") or None
+        return cls(
+            sarvam_api_key=_env_str("SARVAM_API_KEY", ""),
+            api_base_url=_env_str("SARVAM_API_BASE_URL", "https://api.sarvam.ai").rstrip("/"),
+            mode=_env_str("VANISTREAM_MODE", "auto").lower(),
+            flash_model=_env_str("VANISTREAM_FLASH_MODEL", "bulbul:v4-flash"),
+            pro_model=_env_str("VANISTREAM_PRO_MODEL", "bulbul:v4-pro"),
+            llm_model=_env_str("VANISTREAM_LLM_MODEL", "sarvam-105b-conversations"),
+            prism_model=_env_str("VANISTREAM_PRISM_MODEL", "sarvam-prism"),
+            stt_model=_env_str("VANISTREAM_STT_MODEL", "saaras:v4"),
+            default_language=_env_str("VANISTREAM_DEFAULT_LANGUAGE", "hi-IN"),
+            flash_speaker=_env_str("VANISTREAM_FLASH_SPEAKER", "aparna_hi_customer"),
+            pro_speaker=_env_str("VANISTREAM_PRO_SPEAKER", "aparna_hi_customer"),
+            dict_id=dict_id,
+            pro_transport=_env_str("VANISTREAM_PRO_TRANSPORT", "auto").lower(),
+            audio_codec=_env_str("VANISTREAM_AUDIO_CODEC", "wav").lower(),
+            sample_rate=_env_int("VANISTREAM_SAMPLE_RATE", 22050),
+            pro_timeout_sec=_env_float("VANISTREAM_PRO_TIMEOUT_SEC", 90.0),
+            flash_timeout_sec=_env_float("VANISTREAM_FLASH_TIMEOUT_SEC", 20.0),
+            prism_pro_threshold=_env_float("VANISTREAM_PRISM_PRO_THRESHOLD", 0.55),
+            max_pro_chunk_chars=_env_int("VANISTREAM_MAX_PRO_CHUNK_CHARS", 480),
+            cb_failure_threshold=_env_int("VANISTREAM_CB_FAILURE_THRESHOLD", 2),
+            cb_cooldown_sec=_env_float("VANISTREAM_CB_COOLDOWN_SEC", 30.0),
+            crossfade_ms=_env_int("VANISTREAM_CROSSFADE_MS", 45),
+            cache_dir=Path(_env_str("VANISTREAM_CACHE_DIR", ".vanistream_cache")),
+            telemetry_file=Path(
+                _env_str("VANISTREAM_TELEMETRY_FILE", ".vanistream_cache/telemetry.jsonl")
+            ),
+            host=_env_str("VANISTREAM_HOST", "0.0.0.0"),
+            port=_env_int("VANISTREAM_PORT", 8000),
+        )

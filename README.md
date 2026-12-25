@@ -1,0 +1,113 @@
+# VaniStream
+
+**Real-time Flash-to-Pro hybrid expressive TTS streaming runtime for Sarvam AI (`bulbul:v4-pro` beta, `bulbul:v4-flash`, `sarvam-prism`, `sarvam-105b-conversations`, and `saaras:v4`).**
+
+Built for the **Sarvam Year-End Hackathon — Beta Testers Track**.
+
+> **The problem:** `bulbul:v4-pro` delivers dramatic Indian-language acting (`<whisper>`, `[LAUGH]`, `[SIGH]`, `<angry>`, `<fear>`), but ships with real production constraints: higher latency (`timeout=90`), 500-char chunk limits, `enable_preprocessing` and `enable_cached_responses` as no-ops, `opus` sample-rate restrictions, and occasional unstable tags.
+>
+> **The VaniStream trick:** Instead of hiding a 6-second Pro wait behind a useless 1-second filler word, VaniStream uses **Sentence 1 on `bulbul:v4-flash`** (~3–5 seconds of real content) as a natural **audio runway** while **`bulbul:v4-pro` streams/prefetches Sentence 2+** in parallel — routed per-turn by **`sarvam-prism`**, guarded by a **429/503 circuit breaker**, backed by a **content-addressable cache**, and instrumented with **zero-LLM DSP sanity checks + `x-tts-warnings` telemetry**.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U["User Voice / Text"] --> STT["Saaras v4\n(codemix STT)"]
+    STT --> P["Sarvam Prism\n(~45ms Routing)"]
+    P -->|"P(acting) < 0.55"| F_ONLY["Bulbul v4 Flash\n(Fast Turn)"]
+    P -->|"P(acting) >= 0.55"| LLM["Sarvam 105B\n(2-Beat Composer)"]
+    LLM --> CMP["Indic Pre-TTS Compiler\n(Dates, INR, Entities, <=480ch)"]
+    CMP -->|"Beat 1 (no tags)"| CACHE["Content-Addressable\nSHA-256 Audio Cache"]
+    CACHE --> FLASH["Bulbul v4 Flash\n(Immediate Runway)"]
+    CMP -->|"Beat 2+ (tagged)"| CB{"429/503\nCircuit Breaker"}
+    CB -->|Closed| PRO["Bulbul v4 Pro\n(/stream -> REST fallback)"]
+    CB -->|Open| FLASH_FB["Flash Fallback\n(Zero Dead Air)"]
+    FLASH --> DSP["DSP Sanity + RMS\n45ms Crossfade"]
+    PRO --> DSP
+    DSP --> OUT["Web Audio Playback\n+ Barge-In Cancel"]
+    PRO --> TEL["Telemetry JSONL\n+ Beta Feedback .md"]
+```
+
+## Sarvam Products Used (4 / 3 Leaderboard Cap)
+
+| Product | Model ID | Role in VaniStream |
+|---|---|---|
+| **Bulbul (Beta + Prod)** | `bulbul:v4-pro` + `bulbul:v4-flash` | Hybrid dual-stream synthesis with `x-tts-warnings` capture & graceful fallback |
+| **Sarvam Prism** | `sarvam-prism` | Calibrated `noul` / `choice` / `score` router deciding whether a turn needs Pro acting |
+| **Sarvam 105B** | `sarvam-105b-conversations` | Low-latency two-beat composer (clean Flash opener + tagged Pro expressive beat) |
+| **Saaras v4** | `saaras:v4` | Live voice input transcription in `codemix` mode |
+
+---
+
+## Quick Start
+
+```bash
+git clone https://github.com/esihsi/vanistream.git
+cd vanistream
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+### 1. Run in Demo Mode (no API key required)
+```bash
+uvicorn vanistream.server:app --reload
+```
+Open `http://localhost:8000` — test **VaniStream (Hybrid)** vs **Raw Pro (Baseline)**, trigger **Simulate 429** to watch the circuit breaker degrade Pro → Flash mid-turn, hit **Barge-In / Cancel**, and preview the exported **Beta Feedback Report**.
+
+### 2. Run the Hour-1 Live Smoke Test (requires `SARVAM_API_KEY`)
+Before committing to your speaker pairs, verify `/stream` availability, real TTFA, `x-tts-warnings`, and the **Flash → Pro voice-identity seam**:
+```bash
+export SARVAM_API_KEY="your_indus_key"
+python scripts/smoke_test.py --speaker aparna_hi_customer --language hi-IN
+```
+Listen to `outputs/smoke/ab_flash_to_pro_seam.wav` to verify whether Flash and Pro sound like the same speaker.
+
+### 3. Launch Live Mode & Export Beta Feedback
+Add `SARVAM_API_KEY=...` to `.env` (never commit `.env`!), restart `uvicorn vanistream.server:app --reload`, run your test turns, then export a reproducible report for Sarvam's feedback form:
+```bash
+python scripts/export_feedback.py --out outputs/beta_feedback_report.md
+```
+
+---
+
+## Production Hardening Built In
+
+1. **Deterministic-First Indic Compiler (`vanistream/compiler.py`)** — Fixes `enable_preprocessing` being a no-op on Pro: expands dates (`3/11` → `3 November`), INR amounts (`₹1,250` → `1250 rupees`), swaps cached Indian place names into native script (`Varanasi` → `वाराणसी`), splits on Indic danda (`।`) under 480 chars, and validates `codec` + `sample_rate` (rejects invalid `opus` rates like `22050 Hz`).
+2. **Content-Addressable Audio Cache (`vanistream/cache.py`)** — Fixes `enable_cached_responses` being a no-op on Pro using SHA-256 keys over `(model, speaker, language_code, text, pace, pitch, loudness, codec, sample_rate, dict_id)`.
+3. **429/503 Circuit Breaker (`vanistream/circuit_breaker.py`)** — Honors `Retry-After` headers and degrades traffic from Pro to Flash automatically until cooldown expires.
+4. **Header-Level Observability & Barge-In (`vanistream/sarvam_client.py`)** — Uses `httpx.AsyncClient` directly to record exact byte-level TTFA, `x-tts-warnings`, and `request_id`, and aborts upstream HTTP streams immediately on user interruption (`POST /api/cancel/{turn_id}`).
+5. **Zero-LLM DSP Sanity Checks (`vanistream/dsp.py`)** — Pure `numpy` + stdlib `wave` checks duration-to-character ratios, RMS dBFS, clipping, and trailing silence in milliseconds, plus RMS-matched 45ms equal-power crossfading.
+
+## Running Tests
+
+```bash
+pytest -v
+```
+
+## Repo Structure
+
+```text
+vanistream/
+├── vanistream/
+│   ├── config.py           # Environment-driven configuration
+│   ├── compiler.py         # Deterministic Indic pre-TTS normalizer & chunker
+│   ├── cache.py            # SHA-256 content-addressable audio cache
+│   ├── circuit_breaker.py  # 429/503 Retry-After circuit breaker
+│   ├── dsp.py              # Acoustic sanity checks + RMS crossfade stitcher
+│   ├── telemetry.py        # JSONL metrics + Markdown feedback exporter
+│   ├── sarvam_client.py    # Async Sarvam client (4 APIs) + Mock simulator
+│   ├── orchestrator.py     # Hybrid Flash->Pro runtime & barge-in registry
+│   └── server.py           # FastAPI SSE server
+├── scripts/
+│   ├── smoke_test.py       # Hour-1 /stream + TTFA + seam verifier
+│   └── export_feedback.py  # CLI beta feedback Markdown generator
+├── web/index.html          # Single-file waterfall studio UI
+└── tests/                  # Unit + async integration tests
+```
+
+## License
+
+MIT

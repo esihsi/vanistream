@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VaniStream — Flash-to-Pro Hybrid Expressive TTS Runtime</title>
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --panel: #121821;
+      --panel-2: #171f2b;
+      --border: #253042;
+      --text: #e6edf3;
+      --muted: #8b9bb4;
+      --flash: #22d3ee;
+      --pro: #f59e0b;
+      --prism: #a78bfa;
+      --ok: #10b981;
+      --danger: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 20px 60px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 20px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-mark {
+      width: 34px; height: 34px; border-radius: 9px;
+      background: linear-gradient(135deg, var(--flash), var(--pro));
+      display: grid; place-items: center; font-weight: 800; color: #0b0f14;
+      font-size: 16px;
+    }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
+    .subtitle { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .badge {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--muted);
+    }
+    .badge.live { color: var(--ok); border-color: rgba(16,185,129,0.4); }
+    .badge.mock { color: var(--pro); border-color: rgba(245,158,11,0.4); }
+    .badge.open { color: var(--danger); border-color: rgba(239,68,68,0.5); }
+    .grid {
+      display: grid;
+      grid-template-columns: 1.25fr 0.75fr;
+      gap: 16px;
+    }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .mode-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .mode-btn {
+      flex: 1;
+      min-width: 130px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .mode-btn.active {
+      color: var(--text);
+      border-color: var(--flash);
+      background: rgba(34,211,238,0.1);
+    }
+    .mode-btn[data-mode="raw_pro"].active {
+      border-color: var(--pro);
+      background: rgba(245,158,11,0.1);
+    }
+    textarea {
+      width: 100%;
+      min-height: 88px;
+      background: #0d1219;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 10px 12px;
+      font-family: var(--sans);
+      font-size: 14px;
+      resize: vertical;
+    }
+    textarea:focus { outline: none; border-color: var(--flash); }
+    .presets {
+      display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px;
+    }
+    .chip {
+      font-size: 12px;
+      padding: 4px 9px;
+      border-radius: 6px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .chip:hover { color: var(--text); border-color: #3b4b65; }
+    .actions {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    }
+    .btn {
+      padding: 9px 15px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary {
+      background: linear-gradient(135deg, #06b6d4, #0891b2);
+      border-color: transparent;
+      color: #06131a;
+    }
+    .btn-danger {
+      background: rgba(239,68,68,0.14);
+      border-color: rgba(239,68,68,0.5);
+      color: #fca5a5;
+    }
+    .btn-sm { padding: 5px 10px; font-size: 12px; }
+    label.inline {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 12px; color: var(--muted); cursor: pointer;
+      margin-left: auto;
+    }
+    .waterfall { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+    .wf-row { display: grid; grid-template-columns: 150px 1fr 78px; gap: 10px; align-items: center; }
+    .wf-label { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .wf-track {
+      height: 22px; background: #0d1219; border: 1px solid var(--border);
+      border-radius: 6px; position: relative; overflow: hidden;
+    }
+    .wf-bar {
+      position: absolute; top: 2px; bottom: 2px; border-radius: 4px;
+      transition: width 0.25s ease;
+    }
+    .wf-val { font-family: var(--mono); font-size: 12px; text-align: right; color: var(--text); }
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px;
+    }
+    .kpi {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .kpi-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .kpi-value { font-family: var(--mono); font-size: 19px; font-weight: 700; margin-top: 2px; }
+    .prob-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; }
+    .prob-bar span:first-child { width: 72px; color: var(--muted); font-family: var(--mono); }
+    .prob-track { flex: 1; height: 8px; background: #0d1219; border-radius: 99px; overflow: hidden; }
+    .prob-fill { height: 100%; background: var(--prism); }
+    .prob-bar span:last-child { width: 42px; text-align: right; font-family: var(--mono); }
+    .segment-list { display: flex; flex-direction: column; gap: 10px; }
+    .seg {
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 12px; font-size: 13px;
+    }
+    .seg-head {
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px;
+      font-family: var(--mono); font-size: 11.5px; color: var(--muted); margin-bottom: 6px;
+    }
+    .tag {
+      padding: 2px 7px; border-radius: 4px; font-size: 11px; font-family: var(--mono);
+      background: rgba(255,255,255,0.06);
+    }
+    .tag.flash { color: var(--flash); background: rgba(34,211,238,0.12); }
+    .tag.pro { color: var(--pro); background: rgba(245,158,11,0.12); }
+    .tag.warn { color: #fca5a5; background: rgba(239,68,68,0.16); }
+    .tag.cache { color: var(--ok); background: rgba(16,185,129,0.14); }
+    audio { width: 100%; height: 32px; margin-top: 6px; }
+    pre.report {
+      background: #0d1219; border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px; font-family: var(--mono); font-size: 12px;
+      overflow-x: auto; white-space: pre-wrap; max-height: 280px; margin: 0;
+    }
+    .mt16 { margin-top: 16px; }
+    .muted { color: var(--muted); font-size: 12.5px; }
+    .status-line { font-family: var(--mono); font-size: 12px; color: var(--muted); margin-top: 10px; min-height: 18px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="brand-mark">V</div>
+        <div>
+          <h1>VaniStream</h1>
+          <p class="subtitle">Flash-to-Pro hybrid expressive TTS runtime · Sarvam Bulbul v4 Pro + Prism + 105B + Saaras v4</p>
+        </div>
+      </div>
+      <div class="badges">
+        <span id="modeBadge" class="badge">checking…</span>
+        <span id="breakerBadge" class="badge">breaker: closed</span>
+        <span id="cacheBadge" class="badge">cache: 0%</span>
+      </div>
+    </header>
+
+    <div class="grid">
+      <div>
+        <div class="card">
+          <h2>1 · Turn Composer</h2>
+          <div class="mode-row">
+            <button class="mode-btn active" data-mode="vanistream">VaniStream (Hybrid)</button>
+            <button class="mode-btn" data-mode="raw_pro">Raw Pro (Baseline)</button>
+            <button class="mode-btn" data-mode="flash_only">Flash Only</button>
+          </div>
+          <textarea id="promptInput" placeholder="Type a Hinglish/Hindi/English prompt or toggle Direct Script for raw emotion tags..."></textarea>
+          <div class="presets">
+            <button class="chip" data-preset="story">🌙 Suspense story (Pro)</button>
+            <button class="chip" data-preset="happy">😄 Funny win + ₹1,250 (Pro)</button>
+            <button class="chip" data-preset="factual">📋 Plain status (Prism → Flash)</button>
+            <button class="chip" data-preset="direct">🎭 Direct tags (&lt;whisper&gt; + [CRY])</button>
+          </div>
+          <div class="actions">
+            <button id="runBtn" class="btn btn-primary">Run Turn</button>
+            <button id="cancelBtn" class="btn btn-danger" disabled>Barge-In / Cancel</button>
+            <button id="micBtn" class="btn" title="Record voice via Saaras v4">🎙 Voice Input</button>
+            <button id="faultBtn" class="btn btn-sm" title="Inject one simulated 429 in demo mode">Simulate 429</button>
+            <label class="inline">
+              <input type="checkbox" id="directScript" />
+              Direct Script (bypass 105B)
+            </label>
+          </div>
+          <div id="statusLine" class="status-line">Ready.</div>
+        </div>
+
+        <div class="card mt16">
+          <h2>
+            <span>2 · Live Latency Waterfall (Perceived vs Backend TTFA)</span>
+            <span id="runwayBadge" class="tag">—</span>
+          </h2>
+          <div class="waterfall" id="waterfall">
+            <div class="muted">Run a turn to inspect Prism, Sarvam 105B, Flash S1 runway, and parallel Pro S2 timing.</div>
+          </div>
+        </div>
+
+        <div class="card mt16">
+          <h2>3 · Audio Beats &amp; Acoustic Sanity Checks</h2>
+          <div id="segments" class="segment-list">
+            <div class="muted">Audio segments and x-tts-warnings telemetry will appear here.</div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <h2>Live Telemetry KPIs</h2>
+          <div class="kpi-grid">
+            <div class="kpi">
+              <div class="kpi-label">Hybrid TTFA p50</div>
+              <div id="kpiVani" class="kpi-value" style="color:var(--flash)">—</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Raw Pro TTFA p50</div>
+              <div id="kpiRaw" class="kpi-value" style="color:var(--pro)">—</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Cache Hits</div>
+              <div id="kpiCache" class="kpi-value" style="color:var(--ok)">0</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Degraded / Cancels</div>
+              <div id="kpiDeg" class="kpi-value">0 / 0</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt16">
+          <h2>
+            <span>Sarvam Prism Decision</span>
+            <span id="prismRoute" class="tag">—</span>
+          </h2>
+          <div id="prismBox" class="muted">Calibrated probabilities will render here on every turn.</div>
+        </div>
+
+        <div class="card mt16">
+          <h2>
+            <span>Beta Feedback Report</span>
+            <button id="refreshReportBtn" class="btn btn-sm">Refresh</button>
+          </h2>
+          <pre id="reportBox" class="report">Loading…</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const PRESETS = {
+      story: { text: "अरे यार, रात की कोई suspense story सुनाओ — थोड़ा secret whisper mood में!", direct: false },
+      happy: { text: "Great news! मैंने अपना side project ship कर दिया और ₹1,250 save भी कर लिए — tell me a funny celebratory reply!", direct: false },
+      factual: { text: "Please confirm my appointment date for 3/11 at Varanasi office.", direct: false },
+      direct: { text: "सुनो यार, कल रात Varanasi से लौटते समय मैंने एक अजीब आवाज़ सुनी। <whisper>दरवाज़े के बाहर कोई रो रहा था...</whisper> [CRY] फिर सब शांत हो गया!", direct: true },
+    };
+
+    let selectedMode = "vanistream";
+    let activeTurnId = null;
+    let activeAbort = null;
+    let audioCtx = null;
+    let playingSources = [];
+    let isLiveApi = false;
+
+    const $ = (id) => document.getElementById(id);
+
+    function b64ToBytes(b64) {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    function stopAllAudio() {
+      playingSources.forEach((s) => { try { s.stop(); } catch (_) {} });
+      playingSources = [];
+    }
+
+    async function playCrossfadedQueue(segments) {
+      stopAllAudio();
+      if (!segments.length) return;
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === "suspended") await audioCtx.resume();
+
+      let nextStart = audioCtx.currentTime + 0.04;
+      const fadeSec = 0.045;
+      for (let i = 0; i < segments.length; i++) {
+        try {
+          const buf = await audioCtx.decodeAudioData(b64ToBytes(segments[i].audio_b64).buffer.slice(0));
+          const src = audioCtx.createBufferSource();
+          const gain = audioCtx.createGain();
+          src.buffer = buf;
+          src.connect(gain);
+          gain.connect(audioCtx.destination);
+
+          const startAt = Math.max(audioCtx.currentTime, i === 0 ? nextStart : nextStart - fadeSec);
+          if (i > 0) {
+            gain.gain.setValueAtTime(0.0, startAt);
+            gain.gain.linearRampToValueAtTime(1.0, startAt + fadeSec);
+          } else {
+            gain.gain.setValueAtTime(1.0, startAt);
+          }
+          src.start(startAt);
+          nextStart = startAt + buf.duration;
+          playingSources.push(src);
+        } catch (err) {
+          console.warn("Web Audio decode skipped:", err);
+        }
+      }
+    }
+
+    function setMode(mode) {
+      selectedMode = mode;
+      document.querySelectorAll(".mode-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+    }
+
+    document.querySelectorAll(".mode-btn").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
+    document.querySelectorAll(".chip").forEach((c) => c.addEventListener("click", () => {
+      const p = PRESETS[c.dataset.preset];
+      $("promptInput").value = p.text;
+      $("directScript").checked = p.direct;
+    }));
+    $("promptInput").value = PRESETS.story.text;
+
+    async function refreshHealth() {
+      const r = await fetch("/api/health");
+      const h = await r.json();
+      isLiveApi = !!h.live_api;
+      const mb = $("modeBadge");
+      mb.textContent = isLiveApi ? "LIVE SARVAM API" : "DEMO MODE (set SARVAM_API_KEY)";
+      mb.className = "badge " + (isLiveApi ? "live" : "mock");
+      const bb = $("breakerBadge");
+      bb.textContent = `breaker: ${h.breaker.state}`;
+      bb.className = "badge " + (h.breaker.state === "open" ? "open" : "");
+      $("cacheBadge").textContent = `cache: ${Math.round((h.cache.hit_rate || 0) * 100)}% (${h.cache.entries} entries)`;
+      $("faultBtn").style.display = isLiveApi ? "none" : "inline-block";
+    }
+
+    async function refreshReport() {
+      const r = await fetch("/api/feedback.md");
+      $("reportBox").textContent = await r.text();
+    }
+
+    function updateKPIs(summary, cache, breaker) {
+      if (summary) {
+        $("kpiVani").textContent = summary.vanistream_ttfa_p50_ms != null ? `${Math.round(summary.vanistream_ttfa_p50_ms)} ms` : "—";
+        $("kpiRaw").textContent = summary.raw_pro_ttfa_p50_ms != null ? `${Math.round(summary.raw_pro_ttfa_p50_ms)} ms` : "—";
+        $("kpiCache").textContent = String(summary.cache_hit_turns || 0);
+        $("kpiDeg").textContent = `${summary.degraded_fallbacks || 0} / ${summary.cancelled_barge_ins || 0}`;
+      }
+      if (cache) $("cacheBadge").textContent = `cache: ${Math.round((cache.hit_rate || 0) * 100)}% (${cache.entries} entries)`;
+      if (breaker) {
+        const bb = $("breakerBadge");
+        bb.textContent = `breaker: ${breaker.state}`;
+        bb.className = "badge " + (breaker.state === "open" ? "open" : "");
+      }
+    }
+
+    function renderWaterfall(bars, maxMs) {
+      const denom = Math.max(maxMs || 1000, 400);
+      $("waterfall").innerHTML = bars.map((b) => {
+        const left = Math.min(95, (b.start / denom) * 100);
+        const width = Math.max(2, Math.min(100 - left, (b.dur / denom) * 100));
+        return `<div class="wf-row">
+          <div class="wf-label">${b.label}</div>
+          <div class="wf-track"><div class="wf-bar" style="left:${left}%;width:${width}%;background:${b.color}"></div></div>
+          <div class="wf-val">${Math.round(b.dur)} ms</div>
+        </div>`;
+      }).join("");
+    }
+
+    function renderPrism(evt) {
+      const badge = $("prismRoute");
+      badge.textContent = evt.degraded_reason ? `FLASH (${evt.degraded_reason})` : `ROUTE → ${evt.route.toUpperCase()}`;
+      badge.className = "tag " + (evt.route === "pro" ? "pro" : "flash");
+
+      const probs = evt.emotion_probabilities || {};
+      const rows = Object.entries(probs).sort((a, b) => b[1] - a[1]).map(([k, v]) =>
+        `<div class="prob-bar"><span>${k}</span><div class="prob-track"><div class="prob-fill" style="width:${Math.round(v*100)}%"></div></div><span>${(v*100).toFixed(0)}%</span></div>`
+      ).join("");
+      $("prismBox").innerHTML = `
+        <div class="muted" style="margin-bottom:8px">
+          P(needs_pro_acting) = <strong style="color:var(--text)">${evt.pro_probability}</strong> ·
+          score = <strong style="color:var(--text)">${evt.acting_score}/4</strong> ·
+          ${evt.latency_ms} ms
+        </div>${rows}`;
+    }
+
+    function appendSegment(evt) {
+      const box = $("segments");
+      if (box.querySelector(".muted")) box.innerHTML = "";
+      const isPro = evt.model && evt.model.includes("pro");
+      const warnTags = (evt.warnings || []).map((w) => `<span class="tag warn">⚠ ${w}</span>`).join(" ");
+      const ac = evt.acoustic;
+      const acStr = ac ? `dur=${ac.duration_sec}s · rms=${ac.rms_dbfs}dBFS · ${ac.chars_per_sec} ch/s` : "";
+      const anomalies = ac && ac.anomalies && ac.anomalies.length
+        ? ac.anomalies.map((a) => `<span class="tag warn">${a}</span>`).join(" ")
+        : "";
+      const el = document.createElement("div");
+      el.className = "seg";
+      const src = `data:audio/${evt.codec || "wav"};base64,${evt.audio_b64}`;
+      el.innerHTML = `
+        <div class="seg-head">
+          <div>
+            <span class="tag ${isPro ? "pro" : "flash"}">${evt.segment}</span>
+            <span class="tag">${evt.model} (${evt.transport})</span>
+            ${evt.cache_hit ? `<span class="tag cache">CACHE HIT</span>` : ""}
+            ${evt.degraded_reason ? `<span class="tag warn">${evt.degraded_reason}</span>` : ""}
+          </div>
+          <div>TTFA ${Math.round(evt.ttfa_ms)} ms</div>
+        </div>
+        <div>${evt.text.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</div>
+        <div class="muted" style="margin-top:4px">${acStr} ${evt.request_id ? `· req=${evt.request_id}` : ""}</div>
+        <div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">${warnTags}${anomalies}</div>
+        <audio controls src="${src}"></audio>
+      `;
+      box.appendChild(el);
+    }
+
+    async function runTurn() {
+      const text = $("promptInput").value.trim();
+      if (!text) return;
+      if (activeAbort) activeAbort.abort();
+      stopAllAudio();
+
+      activeAbort = new AbortController();
+      $("runBtn").disabled = true;
+      $("cancelBtn").disabled = false;
+      $("segments").innerHTML = "";
+      $("runwayBadge").textContent = "running…";
+      $("statusLine").textContent = "Connecting SSE stream…";
+
+      const wfBars = [];
+      let cursor = 0;
+      const audioSegments = [];
+
+      try {
+        const res = await fetch("/api/synthesize/stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text,
+            mode: selectedMode,
+            direct_script: $("directScript").checked,
+          }),
+          signal: activeAbort.signal,
+        });
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const parts = buf.split("\n\n");
+          buf = parts.pop() || "";
+
+          for (const part of parts) {
+            if (!part.startsWith("data: ")) continue;
+            const evt = JSON.parse(part.slice(6));
+            if (evt.event === "turn_started") {
+              activeTurnId = evt.turn_id;
+              $("statusLine").textContent = `Turn ${evt.turn_id} started (${evt.mode})…`;
+            } else if (evt.event === "prism_decision") {
+              renderPrism(evt);
+              wfBars.push({ label: "Sarvam Prism", start: cursor, dur: evt.latency_ms || 45, color: "#a78bfa" });
+              cursor += evt.latency_ms || 45;
+              renderWaterfall(wfBars, cursor + 300);
+            } else if (evt.event === "script_compiled") {
+              if (evt.llm_latency_ms > 0) {
+                wfBars.push({ label: "Sarvam 105B", start: cursor, dur: evt.llm_latency_ms, color: "#60a5fa" });
+                cursor += evt.llm_latency_ms;
+                renderWaterfall(wfBars, cursor + 300);
+              }
+            } else if (evt.event === "audio_segment") {
+              appendSegment(evt);
+              audioSegments.push(evt);
+              const isPro = evt.model && evt.model.includes("pro");
+              wfBars.push({
+                label: evt.segment,
+                start: cursor,
+                dur: evt.ttfa_ms || 1,
+                color: evt.cache_hit ? "#10b981" : (isPro ? "#f59e0b" : "#22d3ee"),
+              });
+              const maxEnd = Math.max(...wfBars.map((b) => b.start + b.dur));
+              renderWaterfall(wfBars, maxEnd * 1.08);
+              if (evt.runway_margin_ms != null) {
+                $("runwayBadge").textContent = `runway: ${evt.runway_margin_ms >= 0 ? "+" : ""}${Math.round(evt.runway_margin_ms)} ms`;
+                $("runwayBadge").className = "tag " + (evt.runway_margin_ms >= 0 ? "cache" : "warn");
+              }
+              if (audioSegments.length === 1) playCrossfadedQueue([evt]);
+              else if (evt.stitched_b64) {
+                $("statusLine").textContent = "Pro Beat 2 arrived — RMS-matched crossfade ready!";
+              }
+            } else if (evt.event === "turn_cancelled") {
+              $("statusLine").textContent = `Turn ${evt.turn_id} cancelled upstream (barge-in).`;
+            } else if (evt.event === "error") {
+              $("statusLine").textContent = `Error: ${evt.message}`;
+            } else if (evt.event === "turn_complete") {
+              updateKPIs(evt.summary, evt.cache, evt.breaker);
+              $("statusLine").textContent =
+                `Done · perceived TTFA=${Math.round(evt.telemetry.perceived_ttfa_ms)} ms · total=${Math.round(evt.telemetry.total_turn_ms)} ms`;
+              if (evt.telemetry.runway_margin_ms == null && selectedMode === "raw_pro") {
+                $("runwayBadge").textContent = `dead air: ${Math.round(evt.telemetry.perceived_ttfa_ms)} ms`;
+                $("runwayBadge").className = "tag warn";
+              }
+              refreshReport();
+            }
+          }
+        }
+      } catch (err) {
+        if (err.name === "AbortError") {
+          $("statusLine").textContent = "Turn aborted locally + upstream cancellation sent.";
+        } else {
+          $("statusLine").textContent = `Request error: ${err.message}`;
+        }
+      } finally {
+        $("runBtn").disabled = false;
+        $("cancelBtn").disabled = true;
+        activeTurnId = null;
+        activeAbort = null;
+      }
+    }
+
+    $("runBtn").addEventListener("click", runTurn);
+    $("cancelBtn").addEventListener("click", async () => {
+      stopAllAudio();
+      if (activeTurnId) {
+        await fetch(`/api/cancel/${activeTurnId}`, { method: "POST" }).catch(() => {});
+      }
+      if (activeAbort) activeAbort.abort();
+    });
+    $("faultBtn").addEventListener("click", async () => {
+      const r = await fetch("/api/simulate/429", { method: "POST" });
+      const d = await r.json();
+      $("statusLine").textContent = d.message || "Fault armed.";
+    });
+    $("refreshReportBtn").addEventListener("click", refreshReport);
+
+    // Voice input using MediaRecorder -> /api/transcribe (Saaras v4)
+    let mediaRecorder = null;
+    let recChunks = [];
+    $("micBtn").addEventListener("click", async () => {
+      if (mediaRecorder && mediaRecorder.state === "recording") {
+        mediaRecorder.stop();
+        $("micBtn").textContent = "🎙 Voice Input";
+        return;
+      }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        $("statusLine").textContent = "Microphone unavailable in this browser context.";
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        recChunks = [];
+        mediaRecorder = new MediaRecorder(stream);
+        mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) recChunks.push(e.data); };
+        mediaRecorder.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          const blob = new Blob(recChunks, { type: "audio/wav" });
+          const fd = new FormData();
+          fd.append("file", blob, "mic.wav");
+          $("statusLine").textContent = "Transcribing via Saaras v4…";
+          const r = await fetch("/api/transcribe", { method: "POST", body: fd });
+          const d = await r.json();
+          if (d.transcript) {
+            $("promptInput").value = d.transcript;
+            $("statusLine").textContent = `Saaras v4 (${d.language_code}) · ${Math.round(d.latency_ms)} ms`;
+          }
+        };
+        mediaRecorder.start();
+        $("micBtn").textContent = "⏹ Stop Recording";
+        $("statusLine").textContent = "Recording… click Stop Recording when done.";
+      } catch (err) {
+        $("statusLine").textContent = `Mic error: ${err.message}`;
+      }
+    });
+
+    (async () => {
+      await refreshHealth();
+      const t = await (await fetch("/api/telemetry")).json();
+      updateKPIs(t.summary, t.cache, t.breaker);
+      await refreshReport();
+    })();
+  </script>
+</body>
+</html>

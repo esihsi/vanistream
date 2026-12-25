@@ -1,0 +1,184 @@
+"""Zero-LLM acoustic sanity invariants and clean crossfade stitching.
+
+Uses pure stdlib `wave` + `numpy` (no heavy librosa/torch dependency) so checks run
+in <5ms on every synthesized clip:
+  - Duration-to-character ratio (catches dropped words or hallucinated babble)
+  - RMS loudness (dBFS) and peak clipping detection
+  - Trailing dead-air / silence ratio
+  - Artifact-free linear/equal-power crossfade stitching + RMS gain matching
+"""
+
+from __future__ import annotations
+
+import io
+import math
+import wave
+from dataclasses import dataclass, field
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class AcousticReport:
+    sample_rate: int
+    duration_sec: float
+    chars_per_sec: float
+    rms_dbfs: float
+    peak_amplitude: float
+    trailing_silence_sec: float
+    is_clipped: bool
+    anomalies: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return len(self.anomalies) == 0
+
+
+def wav_bytes_to_array(wav_bytes: bytes) -> tuple[np.ndarray, int]:
+    """Decode mono/stereo 16-bit PCM WAV bytes into float32 array in [-1, 1]."""
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        sample_rate = wf.getframerate()
+        channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        frames = wf.readframes(wf.getnframes())
+
+    if sampwidth != 2:
+        raise ValueError(f"Only 16-bit PCM WAV is supported, got sampwidth={sampwidth}")
+
+    data = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+    if channels > 1:
+        data = data.reshape(-1, channels).mean(axis=1)
+    return data, sample_rate
+
+
+def array_to_wav_bytes(samples: np.ndarray, sample_rate: int) -> bytes:
+    """Encode float32 mono array in [-1, 1] into 16-bit PCM WAV bytes."""
+    clipped = np.clip(samples, -1.0, 1.0)
+    pcm16 = (clipped * 32767.0).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm16.tobytes())
+    return buf.getvalue()
+
+
+def analyze_wav(wav_bytes: bytes, source_text: str) -> AcousticReport:
+    """Compute lightweight acoustic sanity invariants for a synthesized WAV."""
+    samples, sr = wav_bytes_to_array(wav_bytes)
+    duration_sec = float(len(samples) / sr) if sr > 0 else 0.0
+    clean_chars = max(1, len(source_text.strip()))
+    chars_per_sec = clean_chars / max(duration_sec, 0.01)
+
+    if len(samples) == 0:
+        return AcousticReport(
+            sample_rate=sr,
+            duration_sec=0.0,
+            chars_per_sec=0.0,
+            rms_dbfs=-120.0,
+            peak_amplitude=0.0,
+            trailing_silence_sec=0.0,
+            is_clipped=False,
+            anomalies=["empty_audio"],
+        )
+
+    rms = float(np.sqrt(np.mean(samples**2)))
+    rms_dbfs = 20.0 * math.log10(max(rms, 1e-6))
+    peak = float(np.max(np.abs(samples)))
+    is_clipped = peak >= 0.995
+
+    # Measure trailing silence below ~ -42 dBFS (0.008 amplitude)
+    active = np.where(np.abs(samples) > 0.008)[0]
+    if len(active) == 0:
+        trailing_silence = duration_sec
+    else:
+        trailing_silence = float((len(samples) - 1 - active[-1]) / sr)
+
+    anomalies: list[str] = []
+    if rms_dbfs < -45.0:
+        anomalies.append("near_silent")
+    if is_clipped:
+        anomalies.append("peak_clipping")
+    if len(source_text.strip()) >= 12:
+        if chars_per_sec > 38.0:
+            anomalies.append("too_fast_possible_word_drop")
+        elif chars_per_sec < 3.5:
+            anomalies.append("too_slow_possible_babble_or_silence")
+    if trailing_silence > 1.5:
+        anomalies.append("excessive_trailing_silence")
+
+    return AcousticReport(
+        sample_rate=sr,
+        duration_sec=round(duration_sec, 3),
+        chars_per_sec=round(chars_per_sec, 2),
+        rms_dbfs=round(rms_dbfs, 2),
+        peak_amplitude=round(peak, 4),
+        trailing_silence_sec=round(trailing_silence, 3),
+        is_clipped=is_clipped,
+        anomalies=anomalies,
+    )
+
+
+def match_rms_and_crossfade(
+    wav_a: bytes,
+    wav_b: bytes,
+    crossfade_ms: int = 45,
+) -> bytes:
+    """Loudness-match segment B to segment A and crossfade without clicks/pops.
+
+    Deliberately avoids synthetic F0 pitch-bending (which adds metallic phase-vocoder
+    artifacts) in favor of clean RMS gain matching + cosine equal-power crossfade.
+    """
+    a, sr_a = wav_bytes_to_array(wav_a)
+    b, sr_b = wav_bytes_to_array(wav_b)
+    if sr_a != sr_b:
+        # Linear resample B to match A's sample rate for safe concatenation
+        target_len = int(round(len(b) * (sr_a / sr_b)))
+        x_old = np.linspace(0.0, 1.0, num=len(b), endpoint=False)
+        x_new = np.linspace(0.0, 1.0, num=max(1, target_len), endpoint=False)
+        b = np.interp(x_new, x_old, b).astype(np.float32)
+
+    rms_a = float(np.sqrt(np.mean(a**2))) if len(a) else 0.0
+    rms_b = float(np.sqrt(np.mean(b**2))) if len(b) else 0.0
+    if rms_a > 1e-4 and rms_b > 1e-4:
+        gain = float(np.clip(rms_a / rms_b, 0.5, 2.0))
+        b = np.clip(b * gain, -0.99, 0.99)
+
+    fade_samples = min(int(sr_a * crossfade_ms / 1000.0), len(a) // 3, len(b) // 3)
+    if fade_samples <= 1:
+        return array_to_wav_bytes(np.concatenate([a, b]), sr_a)
+
+    theta = np.linspace(0.0, math.pi / 2.0, num=fade_samples, dtype=np.float32)
+    fade_out = np.cos(theta)
+    fade_in = np.sin(theta)
+    overlap = a[-fade_samples:] * fade_out + b[:fade_samples] * fade_in
+    stitched = np.concatenate([a[:-fade_samples], overlap, b[fade_samples:]])
+    return array_to_wav_bytes(stitched, sr_a)
+
+
+def generate_demo_wav(
+    text: str,
+    sample_rate: int = 22050,
+    base_freq_hz: float = 210.0,
+    duration_override_sec: float | None = None,
+) -> bytes:
+    """Generate a gentle, speech-envelope placeholder WAV for offline demo mode."""
+    words = max(1, len(text.split()))
+    duration = duration_override_sec if duration_override_sec is not None else min(4.5, max(0.8, words * 0.28))
+    n = int(sample_rate * duration)
+    t = np.linspace(0.0, duration, num=n, endpoint=False, dtype=np.float32)
+
+    # Subtle syllabic amplitude modulation so the waveform feels alive
+    syllable_hz = 3.6
+    envelope = 0.5 * (1.0 + np.sin(2.0 * math.pi * syllable_hz * t - math.pi / 2.0))
+    # Smooth attack and decay
+    ramp = min(int(0.04 * sample_rate), n // 4)
+    if ramp > 0:
+        envelope[:ramp] *= np.linspace(0.0, 1.0, ramp, dtype=np.float32)
+        envelope[-ramp:] *= np.linspace(1.0, 0.0, ramp, dtype=np.float32)
+
+    pitch_wobble = base_freq_hz + 18.0 * np.sin(2.0 * math.pi * 1.1 * t)
+    phase = 2.0 * math.pi * np.cumsum(pitch_wobble) / sample_rate
+    signal = 0.16 * envelope * (0.75 * np.sin(phase) + 0.25 * np.sin(2.0 * phase))
+    return array_to_wav_bytes(signal.astype(np.float32), sample_rate)

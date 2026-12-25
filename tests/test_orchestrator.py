@@ -1,0 +1,95 @@
+import asyncio
+
+import pytest
+
+from vanistream.cache import AudioCache
+from vanistream.circuit_breaker import CircuitBreaker
+from vanistream.config import Settings
+from vanistream.orchestrator import TurnRequest, VaniStreamOrchestrator
+from vanistream.sarvam_client import MockSarvamClient
+from vanistream.telemetry import TelemetryStore
+
+
+def _make_orch(tmp_path):
+    settings = Settings(
+        mode="mock",
+        cache_dir=tmp_path / "cache",
+        telemetry_file=tmp_path / "telemetry.jsonl",
+        cb_failure_threshold=1,
+        cb_cooldown_sec=30.0,
+    )
+    client = MockSarvamClient(settings)
+    client.simulated_flash_ttfa_ms = 20.0
+    client.simulated_pro_ttfa_ms = 60.0
+    orch = VaniStreamOrchestrator(
+        settings=settings,
+        client=client,
+        cache=AudioCache(settings.cache_dir),
+        breaker=CircuitBreaker(failure_threshold=1, cooldown_sec=30.0),
+        telemetry=TelemetryStore(settings.telemetry_file),
+    )
+    return orch, client
+
+
+@pytest.mark.asyncio
+async def test_vanistream_hybrid_beats_raw_pro_perceived_ttfa(tmp_path):
+    orch, _ = _make_orch(tmp_path)
+    prompt = "अरे यार, रात की कोई suspense story सुनाओ — secret whisper mood में!"
+
+    events_vani = [e async for e in orch.run_turn_events(TurnRequest(text=prompt, mode="vanistream"))]
+    done_vani = events_vani[-1]
+    assert done_vani["event"] == "turn_complete"
+    assert done_vani["telemetry"]["prism_route"] == "pro"
+    assert any(e.get("segment") == "pro_expressive" and e.get("stitched_b64") for e in events_vani)
+
+    # Clear cache so raw_pro hits simulated Pro latency
+    orch2, _ = _make_orch(tmp_path / "raw")
+    events_raw = [e async for e in orch2.run_turn_events(TurnRequest(text=prompt, mode="raw_pro"))]
+    done_raw = events_raw[-1]
+    assert done_vani["telemetry"]["perceived_ttfa_ms"] < done_raw["telemetry"]["perceived_ttfa_ms"]
+
+
+@pytest.mark.asyncio
+async def test_429_degrades_pro_to_flash_and_exports_feedback(tmp_path):
+    orch, client = _make_orch(tmp_path)
+    client.inject_429_once = True
+
+    events = [
+        e
+        async for e in orch.run_turn_events(
+            TurnRequest(
+                text="सुनो दोस्त, आज बहुत डरावनी रात थी। <whisper>कोई दरवाज़ा खटखटा रहा है...</whisper>",
+                mode="vanistream",
+                direct_script=True,
+            )
+        )
+    ]
+    assert any(e.get("segment") == "flash_fallback" for e in events)
+    assert orch.breaker.snapshot().state == "open"
+    report = orch.telemetry.export_feedback_markdown()
+    assert "pro_fallback_429" in report
+
+
+@pytest.mark.asyncio
+async def test_barge_in_cancels_inflight_pro_stream(tmp_path):
+    orch, client = _make_orch(tmp_path)
+    client.simulated_pro_ttfa_ms = 5000.0
+    events = []
+
+    async def consume():
+        async for e in orch.run_turn_events(
+            TurnRequest(
+                text="अरे यार, रात की कोई suspense story सुनाओ!",
+                mode="raw_pro",
+                turn_id="turn-abort-1",
+            )
+        ):
+            events.append(e)
+
+    task = asyncio.create_task(consume())
+    await asyncio.sleep(0.22)
+    cancelled_count = orch.cancel_turn("turn-abort-1")
+    await task
+    assert cancelled_count >= 1
+    assert any(e["event"] == "turn_cancelled" for e in events)
+    assert client.stream_calls_cancelled >= 1
