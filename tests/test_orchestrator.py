@@ -40,7 +40,11 @@ async def test_vanistream_hybrid_beats_raw_pro_perceived_ttfa(tmp_path):
     done_vani = events_vani[-1]
     assert done_vani["event"] == "turn_complete"
     assert done_vani["telemetry"]["prism_route"] == "pro"
-    assert any(e.get("segment") == "pro_expressive" and e.get("stitched_b64") for e in events_vani)
+    assert any(
+        (e.get("segment") == "pro_expressive" or str(e.get("segment", "")).startswith("pro_beat_"))
+        and e.get("stitched_b64")
+        for e in events_vani
+    )
 
     # Clear cache so raw_pro hits simulated Pro latency
     orch2, _ = _make_orch(tmp_path / "raw")
@@ -93,3 +97,25 @@ async def test_barge_in_cancels_inflight_pro_stream(tmp_path):
     assert cancelled_count >= 1
     assert any(e["event"] == "turn_cancelled" for e in events)
     assert client.stream_calls_cancelled >= 1
+
+
+@pytest.mark.asyncio
+async def test_stacked_emotions_split_into_parallel_isolated_pro_beats(tmp_path):
+    orch, _ = _make_orch(tmp_path)
+    script = (
+        "सुनो यार, कल रात बहुत अजीब बात हुई। "
+        "<whisper>पहले मैंने चुपचाप सब सुना...</whisper> [SIGH] "
+        "<angry>अब मुझसे झूठ मत बोलो!</angry>"
+    )
+    events = [
+        e
+        async for e in orch.run_turn_events(
+            TurnRequest(text=script, mode="vanistream", direct_script=True)
+        )
+    ]
+    segments = [e["segment"] for e in events if e["event"] == "audio_segment"]
+    assert segments == ["flash_opener", "pro_beat_1", "pro_beat_2"]
+    pro_events = [e for e in events if e.get("segment", "").startswith("pro_beat_")]
+    assert all(e.get("emotion_isolated") is True for e in pro_events)
+    assert pro_events[-1]["stitched_b64"] is not None
+

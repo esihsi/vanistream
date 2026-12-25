@@ -250,17 +250,91 @@ def compile_script(
     return compiled
 
 
+EMOTION_SPAN_RE = re.compile(r"(<([a-zA-Z_]+)>.*?</\2>)", re.DOTALL)
+
+
+def split_emotion_beats(text: str, max_chars: int = 480) -> list[str]:
+    """Split stacked emotion scripts so each Pro request gets at most one emotion tag.
+
+    Live beta testing on bulbul:v4-pro showed that stacking `<whisper>...</whisper>`
+    and `<angry>...</angry>` in one call dampens the anger, whereas isolated `<angry>`
+    hits hard. Trailing sound tags like `[SIGH]` or `[LAUGH]` stay attached to the
+    preceding beat so we never emit an empty-text TTS call.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return []
+
+    tags, _ = extract_tags(stripped)
+    distinct_emotions = [t for t in tags if t in VALID_EMOTION_TAGS]
+    if len(distinct_emotions) < 2:
+        return _force_split_long_sentence(stripped, max_chars=max_chars)
+
+    parts: list[str] = []
+    pos = 0
+    for match in EMOTION_SPAN_RE.finditer(stripped):
+        tag_name = match.group(2).lower()
+        if tag_name not in VALID_EMOTION_TAGS:
+            continue
+        before = stripped[pos : match.start()].strip()
+        if before:
+            if parts and not strip_tags(before):
+                parts[-1] = f"{parts[-1]} {before}"
+            else:
+                parts.append(before)
+        span = match.group(1).strip()
+        if span:
+            parts.append(span)
+        pos = match.end()
+
+    tail = stripped[pos:].strip()
+    if tail:
+        if parts and not strip_tags(tail):
+            parts[-1] = f"{parts[-1]} {tail}"
+        else:
+            parts.append(tail)
+
+    result: list[str] = []
+    for part in parts:
+        # Attach short untagged connector-only pieces (e.g. "फिर ") to next beat if safe
+        result.extend(_force_split_long_sentence(part, max_chars=max_chars))
+
+    # Merge tiny untagged connectors into the next emotional beat when no second emotion is added
+    merged: list[str] = []
+    i = 0
+    while i < len(result):
+        cur = result[i]
+        cur_tags, _ = extract_tags(cur)
+        cur_emos = [t for t in cur_tags if t in VALID_EMOTION_TAGS]
+        if (
+            not cur_emos
+            and len(cur.split()) <= 2
+            and i + 1 < len(result)
+            and len(cur) + 1 + len(result[i + 1]) <= max_chars
+        ):
+            merged.append(f"{cur} {result[i + 1]}")
+            i += 2
+            continue
+        merged.append(cur)
+        i += 1
+    return merged
+
+
 def split_flash_and_pro_beats(
     text: str,
     language_code: str = "hi-IN",
     max_pro_chars: int = 480,
+    isolate_emotions: bool = True,
 ) -> tuple[CompiledChunk, list[CompiledChunk]]:
     """Split a reply into a Flash-friendly opening runway + Pro expressive beats.
 
     Why Sentence 1 on Flash instead of a 1s filler word ("Arre suno...")?
-    Because a 1s filler cannot hide a 5-8s Pro TTFA. Giving Flash the entire
+    Because a 1s filler cannot hide a Pro TTFA spike. Giving Flash the entire
     first sentence (~3-5s of real content) creates a natural runway so Pro can
-    finish chunk 1 before Flash stops speaking — zero awkward dead air.
+    finish all expressive beats before Flash stops speaking.
+
+    When `isolate_emotions=True`, stacked emotion tags in Beat 2+ are split into
+    separate single-emotion Pro calls so each emotion hits at full intensity.
     """
     beats = compile_script(text, language_code=language_code, max_chars=max_pro_chars)
     if not beats:
@@ -276,5 +350,28 @@ def split_flash_and_pro_beats(
         is_opening_beat=True,
         normalized_changes=first.normalized_changes,
     )
-    pro_beats = beats[1:] if len(beats) > 1 else []
+    if len(beats) <= 1:
+        return flash_opener, []
+
+    raw_tail = beats[1:]
+    if not isolate_emotions:
+        return flash_opener, raw_tail
+
+    pro_beats: list[CompiledChunk] = []
+    for beat in raw_tail:
+        if beat.has_multi_emotion_shift:
+            for sub in split_emotion_beats(beat.text, max_chars=max_pro_chars):
+                sub_tags, sub_unknown = extract_tags(sub)
+                pro_beats.append(
+                    CompiledChunk(
+                        text=sub,
+                        tags=sub_tags,
+                        unknown_tags=sub_unknown,
+                        is_high_variance=any(t in HIGH_VARIANCE_TAGS for t in sub_tags),
+                        is_opening_beat=False,
+                        has_multi_emotion_shift=False,
+                    )
+                )
+        else:
+            pro_beats.append(beat)
     return flash_opener, pro_beats

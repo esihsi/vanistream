@@ -81,6 +81,19 @@ python scripts/export_feedback.py --out outputs/beta_feedback_report.md
 4. **Header-Level Observability & Barge-In (`vanistream/sarvam_client.py`)** — Uses `httpx.AsyncClient` directly to record exact byte-level TTFA, `x-tts-warnings`, and `request_id`, and aborts upstream HTTP streams immediately on user interruption (`POST /api/cancel/{turn_id}`).
 5. **Zero-LLM DSP Sanity Checks (`vanistream/dsp.py`)** — Pure `numpy` + stdlib `wave` checks duration-to-character ratios, RMS dBFS, clipping, and trailing silence in milliseconds, plus RMS-matched 45ms equal-power crossfading.
 
+## Verified `bulbul:v4-pro` Beta Field Findings (`aparna_hi_customer`, `hi-IN`)
+
+Measured live on Dec 25, 2026 via `scripts/smoke_test.py` and `scripts/emotion_probe.py`:
+
+| Finding | Evidence | How VaniStream Handles It |
+|---|---|---|
+| **Same-speaker Flash → Pro seam** | Ear-checked across `ab_flash_to_pro_seam.wav` | Safe to open on `bulbul:v4-flash` and crossfade into `bulbul:v4-pro` |
+| **44-byte WAV header flush skews naive TTFA** | `ch1=44B` at `79.1 ms` vs real PCM at `139.5 ms` (Pro) and `198.8 ms` vs `312.9 ms` (Flash) | Separates `first_byte_ms` from post-header `pcm_ttfa_ms` |
+| **+3.8 to +4.7 dB loudness cliff (Flash vs Pro)** | Flash `-14.4 / -17.7 dBFS` vs Pro `-19.1 / -21.5 dBFS` (same speaker) | Automatic RMS gain matching + 45ms equal-power crossfade |
+| **Silent `peak_clipping` with `warn=[]`** | Pro stream `clipped=6` (`crest=21.8 dB`, `req=20261225_f183bbd9-...`), isolated `<angry>` `clipped=1` | Zero-LLM DSP clipped-sample detector + `tanh` soft peak limiter |
+| **Emotion stacking dampens `<angry>`** | Stacked `<whisper> + [SIGH] + <angry>` sounded flat; isolated `<angry>` hit hard | `split_emotion_beats()` isolates each emotion tag into its own parallel Pro `/stream` call |
+| **Fast warm streaming on Pro** | `pcm_ttfa=110–252 ms`, `total=814.5 ms` for `8.66s` audio (~10.6× real-time) | Streams all isolated beats in parallel behind Flash Beat 1 (`+4180 ms` runway) |
+
 ## Running Tests
 
 ```bash

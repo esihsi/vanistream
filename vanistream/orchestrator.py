@@ -324,22 +324,23 @@ class VaniStreamOrchestrator:
                 pro_transport = "error"
                 yield {"event": "error", "turn_id": turn_id, "message": str(exc)}
 
-        # MODE B: Flash-only OR VaniStream Hybrid (Flash S1 runway + parallel Pro S2+)
+        # MODE B: Flash-only OR VaniStream Hybrid (Flash S1 runway + parallel isolated Pro beats)
         else:
-            # Start Pro Beat 2 task IN PARALLEL with Flash Beat 1!
-            pro_task: asyncio.Task[Any] | None = None
-            pro_text = pro_beats[0].text if (use_pro and pro_beats) else ""
-            if use_pro and pro_text:
-                pro_task = asyncio.create_task(
-                    self._synthesize_with_cache(
-                        text=pro_text,
-                        model=self.settings.pro_model,
-                        speaker=pro_speaker,
-                        language_code=lang,
-                        prefer_stream=prefer_pro_stream,
+            # Start ALL emotion-isolated Pro beats IN PARALLEL with Flash Beat 1!
+            pro_tasks: list[tuple[str, asyncio.Task[Any]]] = []
+            if use_pro and pro_beats:
+                for beat in pro_beats:
+                    task = asyncio.create_task(
+                        self._synthesize_with_cache(
+                            text=beat.text,
+                            model=self.settings.pro_model,
+                            speaker=pro_speaker,
+                            language_code=lang,
+                            prefer_stream=prefer_pro_stream,
+                        )
                     )
-                )
-                self._register_task(turn_id, pro_task)
+                    self._register_task(turn_id, task)
+                    pro_tasks.append((beat.text, task))
 
             opener_text = flash_opener.text or strip_tags(raw_script)
             flash_task = asyncio.create_task(
@@ -357,7 +358,7 @@ class VaniStreamOrchestrator:
             opener_duration_ms = 0.0
             try:
                 flash_res, cache_hit_opener = await flash_task
-                flash_ttfa_ms = flash_res.ttfa_ms
+                flash_ttfa_ms = flash_res.pcm_ttfa_ms or flash_res.ttfa_ms
                 perceived_ttfa_ms = (time.perf_counter() - turn_t0) * 1000.0
                 opener_audio = flash_res.audio_bytes
                 warnings.extend(flash_res.warnings)
@@ -375,7 +376,10 @@ class VaniStreamOrchestrator:
                     "model": flash_res.model,
                     "transport": flash_res.transport,
                     "cache_hit": cache_hit_opener,
-                    "ttfa_ms": flash_res.ttfa_ms,
+                    "ttfa_ms": flash_res.pcm_ttfa_ms or flash_res.ttfa_ms,
+                    "first_byte_ms": flash_res.ttfa_ms,
+                    "first_chunk_bytes": flash_res.first_chunk_bytes,
+                    "chunk_count": flash_res.chunk_count,
                     "total_ms": flash_res.total_ms,
                     "request_id": flash_res.request_id,
                     "warnings": flash_res.warnings,
@@ -387,93 +391,105 @@ class VaniStreamOrchestrator:
                 }
             except asyncio.CancelledError:
                 cancelled = True
-                if pro_task and not pro_task.done():
-                    pro_task.cancel()
+                for _, pt in pro_tasks:
+                    if not pt.done():
+                        pt.cancel()
                 pro_transport = "cancelled"
                 yield {"event": "turn_cancelled", "turn_id": turn_id}
 
-            # Now await Pro Beat 2 (or fallback to Flash if 429/503/timeout!)
-            if not cancelled and pro_task is not None:
-                try:
-                    pro_res, cache_hit_pro = await pro_task
-                    pro_ttfa_ms = pro_res.ttfa_ms
-                    pro_transport = pro_res.transport
-                    runway_margin_ms = round(opener_duration_ms - pro_res.ttfa_ms, 1) if opener_duration_ms else None
-                    warnings.extend(pro_res.warnings)
-                    if pro_res.request_id:
-                        request_ids.append(pro_res.request_id)
-                    report_p = self._safe_analyze(pro_res.audio_bytes, strip_tags(pro_text))
-                    if report_p:
-                        anomalies.extend(report_p.anomalies)
-                    self.breaker.record_success()
-
-                    # Produce optional RMS-matched crossfaded preview clip when both are WAV
-                    stitched_b64: str | None = None
-                    if opener_audio and self.settings.audio_codec == "wav":
-                        try:
-                            stitched = match_rms_and_crossfade(
-                                opener_audio,
-                                pro_res.audio_bytes,
-                                crossfade_ms=self.settings.crossfade_ms,
+            # Now collect each emotion-isolated Pro beat in order (all already running in parallel!)
+            if not cancelled and pro_tasks:
+                stitched_running = opener_audio
+                for beat_idx, (beat_text, pro_task) in enumerate(pro_tasks, start=1):
+                    try:
+                        pro_res, beat_cached = await pro_task
+                        beat_ttfa = pro_res.pcm_ttfa_ms or pro_res.ttfa_ms
+                        if pro_ttfa_ms is None:
+                            pro_ttfa_ms = beat_ttfa
+                            pro_transport = pro_res.transport
+                            runway_margin_ms = (
+                                round(opener_duration_ms - beat_ttfa, 1) if opener_duration_ms else None
                             )
-                            stitched_b64 = base64.b64encode(stitched).decode("ascii")
-                        except Exception:
-                            stitched_b64 = None
+                        cache_hit_pro = cache_hit_pro or beat_cached
+                        warnings.extend(pro_res.warnings)
+                        if pro_res.request_id:
+                            request_ids.append(pro_res.request_id)
+                        report_p = self._safe_analyze(pro_res.audio_bytes, strip_tags(beat_text))
+                        if report_p:
+                            anomalies.extend(report_p.anomalies)
+                        self.breaker.record_success()
 
-                    yield {
-                        "event": "audio_segment",
-                        "turn_id": turn_id,
-                        "segment": "pro_expressive",
-                        "index": 1,
-                        "model": pro_res.model,
-                        "transport": pro_res.transport,
-                        "cache_hit": cache_hit_pro,
-                        "ttfa_ms": pro_res.ttfa_ms,
-                        "total_ms": pro_res.total_ms,
-                        "runway_margin_ms": runway_margin_ms,
-                        "request_id": pro_res.request_id,
-                        "warnings": pro_res.warnings,
-                        "text": pro_text,
-                        "acoustic": report_p.__dict__ if report_p else None,
-                        "audio_b64": base64.b64encode(pro_res.audio_bytes).decode("ascii"),
-                        "stitched_b64": stitched_b64,
-                        "codec": pro_res.codec,
-                        "sample_rate": pro_res.sample_rate,
-                    }
-                except asyncio.CancelledError:
-                    cancelled = True
-                    pro_transport = "cancelled"
-                    yield {"event": "turn_cancelled", "turn_id": turn_id}
-                except SarvamAPIError as exc:
-                    # Graceful mid-turn degradation to Flash!
-                    self.breaker.record_failure(exc.status_code, exc.retry_after_sec)
-                    degraded_reason = f"pro_fallback_{exc.status_code or 'timeout'}"
-                    pro_transport = "fallback_flash"
-                    fb_res, _ = await self._synthesize_with_cache(
-                        text=strip_tags(pro_text),
-                        model=self.settings.flash_model,
-                        speaker=flash_speaker,
-                        language_code=lang,
-                        prefer_stream=False,
-                    )
-                    yield {
-                        "event": "audio_segment",
-                        "turn_id": turn_id,
-                        "segment": "flash_fallback",
-                        "index": 1,
-                        "model": fb_res.model,
-                        "transport": "fallback_flash",
-                        "cache_hit": False,
-                        "degraded_reason": degraded_reason,
-                        "ttfa_ms": fb_res.ttfa_ms,
-                        "total_ms": fb_res.total_ms,
-                        "request_id": fb_res.request_id,
-                        "warnings": fb_res.warnings,
-                        "text": strip_tags(pro_text),
-                        "audio_b64": base64.b64encode(fb_res.audio_bytes).decode("ascii"),
-                        "codec": fb_res.codec,
-                        "sample_rate": fb_res.sample_rate,
-                    }
+                        stitched_b64: str | None = None
+                        if stitched_running and self.settings.audio_codec == "wav":
+                            try:
+                                stitched_running = match_rms_and_crossfade(
+                                    stitched_running,
+                                    pro_res.audio_bytes,
+                                    crossfade_ms=self.settings.crossfade_ms,
+                                )
+                                stitched_b64 = base64.b64encode(stitched_running).decode("ascii")
+                            except Exception:
+                                stitched_b64 = None
+
+                        yield {
+                            "event": "audio_segment",
+                            "turn_id": turn_id,
+                            "segment": "pro_expressive" if len(pro_tasks) == 1 else f"pro_beat_{beat_idx}",
+                            "index": beat_idx,
+                            "model": pro_res.model,
+                            "transport": pro_res.transport,
+                            "cache_hit": beat_cached,
+                            "ttfa_ms": beat_ttfa,
+                            "first_byte_ms": pro_res.ttfa_ms,
+                            "first_chunk_bytes": pro_res.first_chunk_bytes,
+                            "chunk_count": pro_res.chunk_count,
+                            "total_ms": pro_res.total_ms,
+                            "runway_margin_ms": runway_margin_ms if beat_idx == 1 else None,
+                            "emotion_isolated": len(pro_tasks) > 1,
+                            "request_id": pro_res.request_id,
+                            "warnings": pro_res.warnings,
+                            "text": beat_text,
+                            "acoustic": report_p.__dict__ if report_p else None,
+                            "audio_b64": base64.b64encode(pro_res.audio_bytes).decode("ascii"),
+                            "stitched_b64": stitched_b64,
+                            "codec": pro_res.codec,
+                            "sample_rate": pro_res.sample_rate,
+                        }
+                    except asyncio.CancelledError:
+                        cancelled = True
+                        pro_transport = "cancelled"
+                        yield {"event": "turn_cancelled", "turn_id": turn_id}
+                        break
+                    except SarvamAPIError as exc:
+                        # Graceful mid-turn degradation to Flash!
+                        self.breaker.record_failure(exc.status_code, exc.retry_after_sec)
+                        degraded_reason = f"pro_fallback_{exc.status_code or 'timeout'}"
+                        pro_transport = "fallback_flash"
+                        fb_res, _ = await self._synthesize_with_cache(
+                            text=strip_tags(beat_text),
+                            model=self.settings.flash_model,
+                            speaker=flash_speaker,
+                            language_code=lang,
+                            prefer_stream=True,
+                        )
+                        yield {
+                            "event": "audio_segment",
+                            "turn_id": turn_id,
+                            "segment": "flash_fallback",
+                            "index": beat_idx,
+                            "model": fb_res.model,
+                            "transport": "fallback_flash",
+                            "cache_hit": False,
+                            "degraded_reason": degraded_reason,
+                            "ttfa_ms": fb_res.pcm_ttfa_ms or fb_res.ttfa_ms,
+                            "total_ms": fb_res.total_ms,
+                            "request_id": fb_res.request_id,
+                            "warnings": fb_res.warnings,
+                            "text": strip_tags(beat_text),
+                            "audio_b64": base64.b64encode(fb_res.audio_bytes).decode("ascii"),
+                            "codec": fb_res.codec,
+                            "sample_rate": fb_res.sample_rate,
+                        }
             elif not cancelled and pro_beats:
                 # Prism routed the entire turn to Flash (saving Pro cost + latency!)
                 second_text = strip_tags(" ".join(b.text for b in pro_beats))

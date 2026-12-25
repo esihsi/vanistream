@@ -607,6 +607,9 @@ class MockSarvamClient:
             transport="mock",
             ttfa_ms=round(delay_ms, 1),
             total_ms=round(delay_ms, 1),
+            pcm_ttfa_ms=round(delay_ms, 1),
+            first_chunk_bytes=len(wav),
+            chunk_count=1,
             request_id=f"mock-{uuid.uuid4().hex[:10]}",
             warnings=warnings,
         )

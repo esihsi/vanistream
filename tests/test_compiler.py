@@ -55,6 +55,16 @@ def test_split_flash_and_pro_beats_strips_opener_tags():
     assert len(stacked) == 1
     assert stacked[0].has_multi_emotion_shift is True
 
+    # Auto-isolation splits stacked whisper + angry into separate single-emotion Pro calls
+    iso_opener, iso_pro = split_flash_and_pro_beats(
+        "सुनो यार। <whisper>पहले मैंने चुपचाप सुना...</whisper> [SIGH] <angry>अब झूठ मत बोलो!</angry>"
+    )
+    assert "<" not in iso_opener.text
+    assert len(iso_pro) == 2
+    assert iso_pro[0].tags == ["whisper"]
+    assert iso_pro[1].tags == ["SIGH", "angry"]
+    assert all(not b.has_multi_emotion_shift for b in iso_pro)
+
 
 def test_validate_codec_rejects_invalid_opus_rate():
     assert validate_codec_sample_rate("wav", 22050) == ("wav", 22050)
