@@ -103,3 +103,33 @@ def test_dominant_emotion_and_nested_conflict_lint():
     assert "</sigh>" not in norm_chunks[0].text.lower()
     assert "SIGH" in norm_chunks[0].tags
 
+
+def test_flatten_conflicting_emotions_handles_findings_6_8_9():
+    from vanistream.compiler import compile_script, flatten_conflicting_emotions
+
+    # Finding 6: cleanly nested pair -> innermost wins
+    f6, w6 = flatten_conflicting_emotions("<whisper><fear>कोई देख रहा है।</fear></whisper>")
+    assert w6 == "fear"
+    assert f6 == "<fear>कोई देख रहा है।</fear>"
+
+    # Finding 8: angle-bracket <sigh> normalized + cross-closed tags flattened cleanly
+    raw8 = "<whisper><fear><sigh>उस <happy>पुराने मंदिर में कुछ अजीब आवाज़ें आ रही थीं।</whisper> </happy></sigh></fear>"
+    compiled8 = compile_script(raw8)[0].text
+    f8, w8 = flatten_conflicting_emotions(compiled8)
+    assert w8 == "happy"
+    assert f8.startswith("<happy>") and f8.endswith("</happy>")
+    assert "[SIGH]" in f8
+    assert f8.count("<") == 2  # exactly one open and one close emotion tag
+
+    # Finding 9: 4-way cross-closed tangle; <sad> only wrapped [SIGH], so <shout> wins spoken text
+    raw9 = "<whisper>अचानक <fear>कोई <shout>चीखता हुआ <sad>[SIGH]</whisper> </sad></shout></fear>"
+    f9, w9 = flatten_conflicting_emotions(raw9)
+    assert w9 == "shout"
+    assert f9 == "<shout>अचानक कोई चीखता हुआ [SIGH]</shout>"
+
+    # Clean single-emotion line passes through untouched
+    clean = "<angry>अब मुझसे झूठ मत बोलो!</angry>"
+    fc, wc = flatten_conflicting_emotions(clean)
+    assert wc is None and fc == clean
+
+

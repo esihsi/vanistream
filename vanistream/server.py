@@ -35,6 +35,7 @@ class SynthesizePayload(BaseModel):
     mode: str = Field("vanistream", pattern="^(vanistream|raw_pro|flash_only)$")
     language_code: str | None = Field(default=None, max_length=16)
     direct_script: bool = False
+    sanitize_tags: bool = True
     flash_speaker: str | None = Field(default=None, max_length=80)
     pro_speaker: str | None = Field(default=None, max_length=80)
     turn_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
@@ -228,6 +229,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             mode=payload.mode,
             language_code=payload.language_code,
             direct_script=payload.direct_script,
+            sanitize_tags=payload.sanitize_tags,
             flash_speaker=payload.flash_speaker,
             pro_speaker=payload.pro_speaker,
             turn_id=payload.turn_id,

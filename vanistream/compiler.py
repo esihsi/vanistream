@@ -206,7 +206,7 @@ def dominant_emotion(text: str) -> str | None:
 
 
 def detect_nested_emotion_conflicts(text: str) -> list[str]:
-    """Lint nested conflicting emotion tags (e.g. <whisper><fear>...</fear></whisper>)."""
+    """Lint nested or cross-closed conflicting emotion tags (e.g. <whisper><fear>...</whisper></fear>)."""
     stack: list[str] = []
     conflicts: list[str] = []
     for m in re.finditer(r"<(/?)([a-zA-Z_]+)>", text):
@@ -219,9 +219,68 @@ def detect_nested_emotion_conflicts(text: str) -> list[str]:
                 if msg not in conflicts:
                     conflicts.append(msg)
             stack.append(raw_tag)
+        else:
+            if stack and stack[-1] != raw_tag and raw_tag in stack:
+                msg = f"cross-closed tag '</{raw_tag}>' while '<{stack[-1]}>' is still open"
+                if msg not in conflicts:
+                    conflicts.append(msg)
+            if raw_tag in stack:
+                stack.remove(raw_tag)
+    return conflicts
+
+
+def flatten_conflicting_emotions(text: str) -> tuple[str, str | None]:
+    """Flatten nested/cross-closed emotion tangles into one clean balanced emotion span.
+
+    Live beta Findings 8 & 9 showed cross-closed 3-4 emotion tags silently bypass
+    `x-tts-warnings` and collapse Bulbul v4 Pro cadence 3x-8x (`4.26` and `1.98 ch/s`).
+    We preserve all spoken words and valid `[SOUND]` tags, picking the innermost
+    emotion that actually wraps spoken words (falling back to `dominant_emotion`).
+
+    Returns `(sanitized_text, winning_emotion_or_None)`.
+    """
+    if not detect_nested_emotion_conflicts(text):
+        return text, None
+
+    stack: list[str] = []
+    last_spoken_emo: str | None = None
+    last_any_emo: str | None = None
+    pos = 0
+    tag_re = re.compile(r"<(/?)([a-zA-Z_]+)>")
+
+    for m in tag_re.finditer(text):
+        between = text[pos : m.start()]
+        if stack and strip_tags(between):
+            last_spoken_emo = stack[-1]
+        pos = m.end()
+
+        closing, raw_tag = m.group(1), m.group(2).lower()
+        if raw_tag not in VALID_EMOTION_TAGS:
+            continue
+        if not closing:
+            if raw_tag in stack:
+                stack.remove(raw_tag)
+            stack.append(raw_tag)
+            last_any_emo = raw_tag
         elif raw_tag in stack:
             stack.remove(raw_tag)
-    return conflicts
+
+    tail = text[pos:]
+    if stack and strip_tags(tail):
+        last_spoken_emo = stack[-1]
+
+    winner = last_spoken_emo or last_any_emo
+    # Strip all emotion XML tags while keeping valid [SIGH]/[LAUGH]/[CRY]/[COUGH] sound tags
+    emo_tag_re = re.compile(
+        r"</?(?:" + "|".join(sorted(VALID_EMOTION_TAGS)) + r")>",
+        re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\s+", " ", emo_tag_re.sub(" ", text)).strip()
+    if not cleaned:
+        return "", None
+    if winner:
+        return f"<{winner}>{cleaned}</{winner}>", winner
+    return cleaned, None
 
 
 def strip_tags(text: str) -> str:

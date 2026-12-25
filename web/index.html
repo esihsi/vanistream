@@ -265,6 +265,10 @@
             <button id="micBtn" class="btn" title="Record voice via Saaras v4">🎙 Voice Input</button>
             <button id="faultBtn" class="btn btn-sm" title="Inject one simulated 429 in demo mode">Simulate 429</button>
             <label class="inline">
+              <input type="checkbox" id="sanitizeTags" checked />
+              Sanitize tags
+            </label>
+            <label class="inline" style="margin-left:8px">
               <input type="checkbox" id="directScript" />
               Direct Script (bypass 105B)
             </label>
@@ -643,6 +647,7 @@
             text,
             mode: selectedMode,
             direct_script: $("directScript").checked,
+            sanitize_tags: $("sanitizeTags").checked,
           }),
           signal: activeAbort.signal,
         });
@@ -673,6 +678,12 @@
               cursor += evt.latency_ms || 45;
               renderWaterfall(wfBars, cursor + 300);
             } else if (evt.event === "script_compiled") {
+              if (evt.nested_tag_conflicts && evt.nested_tag_conflicts.length) {
+                const san = evt.sanitized_to && evt.sanitized_to.length
+                  ? `→ flattened to <${evt.sanitized_to.join(", ")}>`
+                  : "(sent raw)";
+                $("statusLine").textContent = `Tag lint: ${evt.nested_tag_conflicts.length} conflict(s) ${san}`;
+              }
               if (evt.llm_latency_ms > 0) {
                 wfBars.push({ label: "Sarvam 105B", start: cursor, dur: evt.llm_latency_ms, color: "#60a5fa" });
                 cursor += evt.llm_latency_ms;

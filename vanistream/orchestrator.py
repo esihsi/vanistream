@@ -31,6 +31,7 @@ from .compiler import (
     detect_nested_emotion_conflicts,
     dominant_emotion,
     extract_tags,
+    flatten_conflicting_emotions,
     split_flash_and_pro_beats,
     strip_tags,
 )
@@ -53,6 +54,7 @@ class TurnRequest:
     mode: str = "vanistream"  # vanistream | raw_pro | flash_only
     language_code: str | None = None
     direct_script: bool = False  # If True, bypass LLM and perform user's text directly
+    sanitize_tags: bool = True  # Flatten nested/cross-closed conflicting tags before calling Pro
     flash_speaker: str | None = None
     pro_speaker: str | None = None
     turn_id: str | None = None
@@ -272,14 +274,8 @@ class VaniStreamOrchestrator:
             full = compile_script(raw, language_code=lang, max_chars=limit)
             rec.tags_used, unknown = extract_tags(raw)
             nested_conflicts = detect_nested_emotion_conflicts(raw)
-            emit({"event": "script_compiled", "turn_id": turn_id,
-                  "llm_latency_ms": rec.llm_latency_ms, "full_text": raw,
-                  "flash_opener": opener_chunk.text, "pro_beats": [b.text for b in beats],
-                  "normalizations": full[0].normalized_changes if full else [],
-                  "tags": rec.tags_used, "unknown_tags": unknown,
-                  "nested_tag_conflicts": nested_conflicts})
 
-            # The plan: an ordered list of (segment name, text, use Pro?).
+            sanitized_winners: list[str] = []
             plan: list[tuple[str, str, bool]] = []
             if req.mode == "raw_pro" and use_pro:
                 # A fair baseline speaks the whole script, packed up to the request limit.
@@ -295,13 +291,27 @@ class VaniStreamOrchestrator:
                     plan.append(("flash_opener", opener_chunk.text, False))
                 if use_pro:
                     for i, beat in enumerate(beats, start=1):
+                        beat_text = beat.text
+                        if req.sanitize_tags:
+                            beat_text, winner = flatten_conflicting_emotions(beat_text)
+                            if winner:
+                                sanitized_winners.append(winner)
                         name = "pro_expressive" if len(beats) == 1 else f"pro_beat_{i}"
-                        plan.append((name, beat.text, True))
+                        plan.append((name, beat_text, True))
                 else:
                     for beat in beats:
                         text = strip_tags(beat.text)
                         if text:
                             plan.append(("flash_continuation", text, False))
+
+            emit({"event": "script_compiled", "turn_id": turn_id,
+                  "llm_latency_ms": rec.llm_latency_ms, "full_text": raw,
+                  "flash_opener": opener_chunk.text,
+                  "pro_beats": [t for _, t, is_p in plan if is_p],
+                  "normalizations": full[0].normalized_changes if full else [],
+                  "tags": rec.tags_used, "unknown_tags": unknown,
+                  "nested_tag_conflicts": nested_conflicts,
+                  "sanitized_to": sanitized_winners})
 
             prefer_pro_stream = cfg.pro_transport in ("auto", "stream")
 
