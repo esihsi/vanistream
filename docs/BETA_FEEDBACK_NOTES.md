@@ -1,0 +1,64 @@
+# Sarvam `bulbul:v4-pro` Beta Feedback Log (VaniStream)
+
+Running log of verified, reproducible findings collected during the Sarvam Year-End Hackathon (Dec 25–30, 2026) for submission to the official Product Feedback form. Every entry includes exact `request_id`s, audio metrics, and suggested API/model improvements.
+
+> **Status:** Draft log — keep appending verified findings across more voices and languages before submitting the one-time feedback form on Day 4–5.
+
+---
+
+## Finding 1 — Silent peak clipping (`0.0 dBFS`) & ~9–10 dB RMS swing with `warn=[]`
+- **Model / Voice / Lang:** `bulbul:v4-pro`, `aparna_hi_customer`, `hi-IN`, `wav` (`22050 Hz`)
+- **Reproducible `request_id`s:**
+  - `20261225_f183bbd9-84a1-435f-8ab6-0e1f862b1d10` (`/text-to-speech/stream`): `clipped=6`, `crest=21.8 dB`, `rms=-21.8 dBFS`, `dur=8.66s`, `warn=[]`
+  - `20261225_957931fa-775a-4c77-ac4c-2d8467b526b4` (`/text-to-speech` REST): flagged `peak_clipping`, `rms=-19.1 dBFS`, `dur=8.74s`, `warn=[]`
+  - `20261225_604266a4-481f-4e63-9295-d9f5e0620f23` (`/text-to-speech/stream`, isolated `<angry>`): `clipped=1`, `crest=17.1 dB`, `rms=-17.1 dBFS`, `warn=[]`
+- **500 ms windowed profile (`20261225_f183bbd9-84a1-435f-8ab6-0e1f862b1d10`):**
+  - `0.0s–5.0s` (`<whisper>`): `-23.2` to `-29.4 dBFS` RMS (peaks `-4.7` to `-12.2 dBFS`)
+  - `5.0s–6.5s` (`[SIGH]` / pause): `-32.8` / `-41.0 dBFS`
+  - `6.5s–8.0s` (`<angry>`): `-19.8 → -18.1 → -16.2 dBFS` RMS, **hits `0.0 dBFS` hard clipping** (`6` samples)
+- **Impact:** Whisper → angry transitions jump ~9–10 dB in active speech straight into digital clipping, while `x-tts-warnings` remains empty (`[]`).
+- **Suggestion:** Add a `-1.0 dBTP` true-peak limiter prior to WAV encoding and emit a clipping / high-crest-factor warning in `x-tts-warnings`.
+- **VaniStream workaround:** Zero-LLM DSP clipping detector + `tanh` soft peak limiter + browser `DynamicsCompressorNode` (`threshold=-18 dB`, `ratio=3:1`).
+
+---
+
+## Finding 2 — Emotion stacking dampens `<angry>` inside a single call
+- **Model / Voice / Lang:** `bulbul:v4-pro`, `aparna_hi_customer`, `hi-IN`, `/text-to-speech/stream`
+- **Probe comparison (`scripts/emotion_probe.py`):**
+  - `01_neutral` (`req=20261225_4739af19-537f-4176-94eb-8788ed3e6fde`): `dur=3.12s`, `rms=-17.1 dBFS`, `crest=16.0 dB`, `clipped=0`, `pcm_ttfa=252.3 ms`, `warn=[]`
+  - `02_angry_isolated` (`req=20261225_604266a4-481f-4e63-9295-d9f5e0620f23`): `dur=3.76s`, `rms=-17.1 dBFS`, `crest=17.1 dB`, `clipped=1`, `pcm_ttfa=153.1 ms`, `warn=[]` — **ear test: hits hard**
+  - `03_shout_isolated` (`req=20261225_c3047d63-2fa5-4136-a043-b46036231b88`): `dur=3.92s`, `rms=-16.9 dBFS`, `crest=15.4 dB`, `clipped=0`, `pcm_ttfa=148.4 ms`, `warn=[]`
+  - `04_stacked_whisper_angry` (`req=20261225_12cf82d8-13d7-4e19-81df-a63110ce2105`): `dur=5.38s`, `rms=-18.4 dBFS`, `crest=18.4 dB`, `clipped=0`, `pcm_ttfa=110.3 ms`, `warn=[]` — **ear test: could not feel anger**
+- **Suggestion:** Document 1 dominant emotion tag per request as a best practice, or reset prosody conditioning at `</emotion>` span boundaries server-side.
+- **VaniStream workaround:** `split_emotion_beats()` automatically splits multi-emotion scripts into separate single-emotion parallel Pro `/stream` calls.
+
+---
+
+## Finding 3 — `+3.8` to `+4.7 dB` baseline loudness gap (Flash vs. Pro, same speaker)
+- **Voice / Lang:** `aparna_hi_customer`, `hi-IN`
+- **Measurements:**
+  - Run 1: Flash REST `-14.4 dBFS` (`req=20261225_066c8675-8bac-408b-b0f9-76d1d78272ad`) vs Pro REST `-19.1 dBFS` (`req=20261225_957931fa-775a-4c77-ac4c-2d8467b526b4`) → **`+4.7 dB`**
+  - Run 2: Flash Stream `-17.7 dBFS` (`req=20261225_3e8565fb-d76f-4cdf-9a1d-40cb45165a16`) vs Pro REST `-21.5 dBFS` (`req=20261225_d7ed24d7-9bd6-4188-a6b7-9cf2340af8c0`) / Pro Stream `-21.8 dBFS` (`req=20261225_f183bbd9-84a1-435f-8ab6-0e1f862b1d10`) → **`+3.8 to +4.1 dB`**
+- **Positive note:** Voice identity matched seamlessly by ear across `bulbul:v4-flash` → `bulbul:v4-pro` on `aparna_hi_customer`.
+- **Suggestion:** Align baseline RMS loudness targets between Flash and Pro for shared personas.
+
+---
+
+## Finding 4 — Chunk 1 (`44B`) WAV header flush skews naive streaming TTFA
+- **Evidence:**
+  - Flash `/stream` (`req=20261225_3e8565fb-d76f-4cdf-9a1d-40cb45165a16`): `first_byte=198.8 ms` (`ch1=44B`) vs **real PCM `pcm_ttfa=312.9 ms`** (`total=677.3 ms`, `4.32s` audio)
+  - Pro `/stream` (`req=20261225_f183bbd9-84a1-435f-8ab6-0e1f862b1d10`): `first_byte=79.1 ms` (`ch1=44B`) vs **real PCM `pcm_ttfa=139.5 ms`** (`total=814.5 ms`, `8.66s` audio)
+- **Note on cold vs. warm:** Flash ran first on a cold TLS socket while Pro ran second on a warm connection; alternating-order benchmark still pending.
+- **Suggestion:** Call this out in streaming docs so developers measure post-header PCM latency (or recommend headerless `linear16` for TTFA instrumentation).
+
+---
+
+## Finding 5 — Voice API/docs should expose grammatical `gender` for Indic LLMs
+- **Observation:** Pairing `aparna_hi_customer` (female voice) with `sarvam-105b-conversations` produced masculine first-person Hindi verbs (`बता रहा हूँ`, `गया`) because persona gender isn't passed to the LLM.
+- **Suggestion:** Expose explicit `gender` metadata (`female` / `male`) on the Voices docs/API so voice-agent frameworks can auto-inject matching first-person Indic grammar.
+
+---
+
+## Positive Signals
+- `POST /text-to-speech/stream` is enabled and fast on `bulbul:v4-pro` (`809–814 ms` total for `~8.6s` audio ≈ `10.6×` real-time on warm sockets).
+- `sarvam-prism` routed Devanagari + inline tags accurately (`pro_prob=0.9579`, `emotion=whisper`, `acting_score=3.434`) in `103.5 ms` warm (`175.7 ms` cold).
