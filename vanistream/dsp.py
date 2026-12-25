@@ -120,8 +120,8 @@ def array_to_wav_bytes(samples: np.ndarray, sample_rate: int) -> bytes:
     return buf.getvalue()
 
 
-def soft_limit_peak(samples: np.ndarray, ceiling: float = 0.94) -> np.ndarray:
-    """Apply gentle tanh-based soft limiting when peaks threaten digital clipping."""
+def soft_limit_peak(samples: np.ndarray, ceiling: float = 0.891) -> np.ndarray:
+    """Apply gentle tanh-based soft limiting (-1.0 dBTP default) to prevent digital clipping."""
     peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
     if peak <= ceiling or peak <= 1e-6:
         return samples
@@ -129,6 +129,81 @@ def soft_limit_peak(samples: np.ndarray, ceiling: float = 0.94) -> np.ndarray:
     normalized = samples / peak
     shaped = np.tanh(normalized * 1.45) / math.tanh(1.45)
     return (shaped * ceiling).astype(np.float32)
+
+
+def level_samples_dynamics(
+    samples: np.ndarray,
+    sample_rate: int,
+    threshold_dbfs: float = -19.0,
+    ratio: float = 3.0,
+    window_ms: int = 120,
+    smooth_ms: int = 180,
+    ceiling: float = 0.891,
+) -> np.ndarray:
+    """Gently compress loud bursts (e.g. angry spikes after whisper) without lifting pauses.
+
+    Pure downward compression + -1.0 dBTP soft limiting keeps quiet whispers and room
+    silence natural while preventing sudden +9–15 dB jumps from slamming into clipping.
+    """
+    if len(samples) == 0:
+        return samples
+    win = max(1, int(sample_rate * window_ms / 1000.0))
+    hop = max(1, win // 2)
+    gains = np.ones(len(samples), dtype=np.float32)
+    gate_rms = 10.0 ** (-38.0 / 20.0)
+    slope = 1.0 - (1.0 / max(1.0, ratio))
+
+    centers: list[int] = []
+    target_gains: list[float] = []
+    for start in range(0, len(samples), hop):
+        end = min(len(samples), start + win)
+        seg = samples[start:end]
+        rms = float(np.sqrt(np.mean(seg**2)))
+        if rms <= gate_rms:
+            g = 1.0
+        else:
+            rms_db = 20.0 * math.log10(max(rms, 1e-6))
+            if rms_db > threshold_dbfs:
+                over_db = rms_db - threshold_dbfs
+                gain_db = -over_db * slope
+                g = float(10.0 ** (gain_db / 20.0))
+            else:
+                g = 1.0
+        centers.append((start + end) // 2)
+        target_gains.append(g)
+
+    if len(centers) >= 2:
+        gains = np.interp(np.arange(len(samples)), centers, target_gains).astype(np.float32)
+    else:
+        gains.fill(target_gains[0])
+
+    # Smooth the gain curve so transitions never pump or click
+    kernel_len = max(3, int(sample_rate * smooth_ms / 1000.0))
+    if kernel_len % 2 == 0:
+        kernel_len += 1
+    if kernel_len < len(gains):
+        kernel = np.ones(kernel_len, dtype=np.float32) / float(kernel_len)
+        gains = np.convolve(gains, kernel, mode="same").astype(np.float32)
+
+    return soft_limit_peak(samples * gains, ceiling=ceiling)
+
+
+def level_wav_dynamics(
+    wav_bytes: bytes,
+    threshold_dbfs: float = -19.0,
+    ratio: float = 3.0,
+    ceiling: float = 0.891,
+) -> bytes:
+    """Apply smooth downward dynamic leveling and -1.0 dBTP soft limiting to a WAV clip."""
+    samples, sr = wav_bytes_to_array(wav_bytes)
+    leveled = level_samples_dynamics(
+        samples,
+        sr,
+        threshold_dbfs=threshold_dbfs,
+        ratio=ratio,
+        ceiling=ceiling,
+    )
+    return array_to_wav_bytes(leveled, sr)
 
 
 def analyze_wav(wav_bytes: bytes, source_text: str) -> AcousticReport:
@@ -217,8 +292,8 @@ def match_rms_and_crossfade(
 ) -> bytes:
     """Loudness-match segment B to segment A (or tag-aware target) and crossfade cleanly.
 
-    Deliberately avoids synthetic F0 pitch-bending (which adds metallic phase-vocoder
-    artifacts) in favor of clean RMS gain matching + soft limiting + cosine crossfade.
+    Applies downward dynamic leveling when no single emotion tag is specified so a
+    quiet whisper inside a multi-emotion clip never over-boosts an angry tail.
     """
     a, sr_a = wav_bytes_to_array(wav_a)
     b, sr_b = wav_bytes_to_array(wav_b)
@@ -234,12 +309,15 @@ def match_rms_and_crossfade(
     if rms_b > 1e-4:
         if target_emotion and target_emotion.lower() in EMOTION_TARGET_DBFS:
             target_rms = 10.0 ** (EMOTION_TARGET_DBFS[target_emotion.lower()] / 20.0)
-            gain = float(np.clip(target_rms / rms_b, 0.35, 2.0))
-            b = soft_limit_peak(b * gain, ceiling=0.94)
+            gain = float(np.clip(target_rms / rms_b, 0.35, 1.6))
+            b = soft_limit_peak(b * gain, ceiling=0.891)
         elif rms_a > 1e-4:
-            gain = float(np.clip(rms_a / rms_b, 0.5, 2.0))
-            b = soft_limit_peak(b * gain, ceiling=0.94)
-    a = soft_limit_peak(a, ceiling=0.94)
+            # Cap upward boost (+3 dB) and level internal spikes before crossfading
+            b = level_samples_dynamics(b, sr_a, threshold_dbfs=-19.0, ratio=3.0, ceiling=0.891)
+            rms_b_lvl = float(np.sqrt(np.mean(b**2)))
+            gain = float(np.clip(rms_a / max(rms_b_lvl, 1e-4), 0.65, 1.41))
+            b = soft_limit_peak(b * gain, ceiling=0.891)
+    a = soft_limit_peak(a, ceiling=0.891)
 
     fade_samples = min(int(sr_a * crossfade_ms / 1000.0), len(a) // 3, len(b) // 3)
     if fade_samples <= 1:
@@ -249,7 +327,7 @@ def match_rms_and_crossfade(
     fade_out = np.cos(theta)
     fade_in = np.sin(theta)
     overlap = a[-fade_samples:] * fade_out + b[:fade_samples] * fade_in
-    stitched = soft_limit_peak(np.concatenate([a[:-fade_samples], overlap, b[fade_samples:]]), ceiling=0.95)
+    stitched = soft_limit_peak(np.concatenate([a[:-fade_samples], overlap, b[fade_samples:]]), ceiling=0.891)
     return array_to_wav_bytes(stitched, sr_a)
 
 

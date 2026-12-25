@@ -120,18 +120,24 @@ async def main() -> int:
         if p_dsp.anomalies:
             print(f"               -> Acoustic anomalies: {p_dsp.anomalies}")
 
-        # 4. Stitch Flash S1 -> Pro S2 seam test (RMS-matched + soft-limited)
+        # 4. Stitch Flash S1 -> Pro S2 seam test (dynamic-leveled + -1 dBTP limited)
+        from vanistream.dsp import level_wav_dynamics
+
         pro_best = ps_res.audio_bytes if (pro_stream_ok and ps_res) else pr_res.audio_bytes
         pro_ttfa_ref = ps_res.pcm_ttfa_ms if (pro_stream_ok and ps_res and ps_res.pcm_ttfa_ms) else pr_res.ttfa_ms
+        leveled_pro = level_wav_dynamics(pro_best)
+        leveled_path = out_dir / "pro_s2_leveled.wav"
+        leveled_path.write_bytes(leveled_pro)
         seam_bytes = match_rms_and_crossfade(f_res.audio_bytes, pro_best, crossfade_ms=45)
         seam_path = out_dir / "ab_flash_to_pro_seam.wav"
         seam_path.write_bytes(seam_bytes)
 
         runway_ms = (f_dsp.duration_sec * 1000.0) - pro_ttfa_ref
         print("-" * 72)
-        print(f"Loudness gap (Flash - Pro): {f_dsp.rms_dbfs - p_dsp.rms_dbfs:+.1f} dB (auto-matched in seam)")
+        print(f"Loudness gap (Flash - Pro): {f_dsp.rms_dbfs - p_dsp.rms_dbfs:+.1f} dB (auto-leveled in seam)")
         print(f"Runway margin (Flash S1 duration - Pro PCM TTFA): {runway_ms:+.0f} ms")
-        print(f"Listen to seam test: {seam_path}")
+        print(f"Listen to seam test:   {seam_path}")
+        print(f"Compare leveled Pro:   {leveled_path}")
         if runway_ms >= 0:
             print("VERDICT: Positive runway! Flash Sentence 1 completely hides Pro TTFA.")
         else:

@@ -4,6 +4,7 @@ from vanistream.dsp import (
     analyze_wav,
     array_to_wav_bytes,
     generate_demo_wav,
+    level_wav_dynamics,
     match_rms_and_crossfade,
     soft_limit_peak,
     wav_bytes_to_array,
@@ -22,7 +23,7 @@ def test_analyze_wav_detects_silence_and_clipping():
     assert rep_clip.clipped_samples == 22050
     assert "peak_clipping" in rep_clip.anomalies
 
-    limited = array_to_wav_bytes(soft_limit_peak(clipped_arr, ceiling=0.94), 22050)
+    limited = array_to_wav_bytes(soft_limit_peak(clipped_arr, ceiling=0.891), 22050)
     rep_limited = analyze_wav(limited, "hello world test line")
     assert rep_limited.is_clipped is False
     assert rep_limited.clipped_samples == 0
@@ -36,3 +37,26 @@ def test_crossfade_stitches_and_preserves_duration():
     assert sr == 22050
     dur = len(samples) / sr
     assert 1.90 <= dur <= 1.99
+
+
+def test_level_wav_dynamics_tames_whisper_to_angry_spike():
+    sr = 22050
+    t = np.linspace(0, 1.0, sr, endpoint=False, dtype=np.float32)
+    whisper = 0.06 * np.sin(2 * np.pi * 220 * t)  # ~ -27 dBFS RMS
+    angry = np.clip(1.05 * np.sin(2 * np.pi * 220 * t), -1.0, 1.0)  # clipping spike!
+    combined = array_to_wav_bytes(np.concatenate([whisper, angry]).astype(np.float32), sr)
+
+    raw_rep = analyze_wav(combined, "quiet whisper then loud angry line")
+    assert raw_rep.is_clipped is True
+
+    fixed = level_wav_dynamics(combined)
+    fixed_rep = analyze_wav(fixed, "quiet whisper then loud angry line")
+    assert fixed_rep.is_clipped is False
+    assert fixed_rep.peak_amplitude <= 0.90
+
+    out, _ = wav_bytes_to_array(fixed)
+    rms_w = float(np.sqrt(np.mean(out[: sr // 2] ** 2)))
+    rms_a = float(np.sqrt(np.mean(out[sr + sr // 4 :] ** 2)))
+    assert rms_w < rms_a  # keeps dramatic contrast instead of flattening to monotone
+    assert rms_a < float(np.sqrt(np.mean(angry**2)))  # tames the loud angry surge
+
