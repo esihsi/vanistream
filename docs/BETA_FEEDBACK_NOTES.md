@@ -17,8 +17,12 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   - `5.0s–6.5s` (`[SIGH]` / pause): `-32.8` / `-41.0 dBFS`
   - `6.5s–8.0s` (`<angry>`): `-19.8 → -18.1 → -16.2 dBFS` RMS, **hits `0.0 dBFS` hard clipping** (`6` samples)
 - **Impact:** Whisper → angry transitions jump ~9–10 dB in active speech straight into digital clipping, while `x-tts-warnings` remains empty (`[]`).
+- **Compounding effect when whole-clip RMS-matched (`outputs/smoke/ab_flash_to_pro_seam.wav`):**
+  - `0.0s–3.5s` (Flash opener): steady **`-16.2` to `-19.0 dBFS`**
+  - `4.5s–6.5s` (Pro `<whisper>`): **`-22.5` to `-28.3 dBFS`**
+  - `11.0s–12.0s` (Pro `<angry>`): **over-boosted to `-14.7` → `-12.8 dBFS` RMS** (`peak=-0.5 dBFS`, held below `0.0 dBFS` only by VaniStream's `0.95` soft limiter) — a **~10–15 dB** perceptual jump because quiet whisper dragged down the clip's average RMS.
 - **Suggestion:** Add a `-1.0 dBTP` true-peak limiter prior to WAV encoding and emit a clipping / high-crest-factor warning in `x-tts-warnings`.
-- **VaniStream workaround:** Zero-LLM DSP clipping detector + `tanh` soft peak limiter + browser `DynamicsCompressorNode` (`threshold=-18 dB`, `ratio=3:1`).
+- **VaniStream workaround:** Split emotions into separate beats (`split_emotion_beats()`), apply tag-aware target dBFS (`EMOTION_TARGET_DBFS`) instead of whole-clip RMS matching, add `tanh` soft peak limiting, and run a gentle browser `DynamicsCompressorNode` (`threshold=-18 dB`, `ratio=3:1`).
 
 ---
 
