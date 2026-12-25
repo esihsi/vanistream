@@ -172,3 +172,13 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
 2. `vanistream/orchestrator.py`: hot-peak limiter trigger tightened from `report.is_clipped` (`>= 0.995`) to `report.is_clipped or report.peak_amplitude > 0.891` (`-1.0 dBTP`), fixing Suite E's `-0.57 dBFS` peak overshoot.
 3. `scripts/eval_suite.py`: `check_stt_fidelity()` now flags Latin-source → Indic-transcript outputs as `x-script (ok)` instead of false `LOW_RECALL: 0.0` alarms under `language_code="hi-IN"`.
 
+### Live Verification Run (`20261225_142357`, `quick`, `aparna_hi_customer`, `hi-IN`)
+- **All 3 fixes confirmed live:**
+  - `limiter_within_ceiling=True` (`client_fixed_segments=2`, `max_playback_peak_dbfs=-1.0`)
+  - Tag-stripped `chars_per_sec`: `f6_nested_whisper_fear` `8.52` raw vs `6.94` sanitized (was inflated to `26.70` before fix)
+  - `f9_cross_closed_4way` (4th reproducible occurrence, `warn=[]`):
+    - Raw `20261225_268f09c3-1d5b-48b5-99fb-6f1010599768`: **`10.07s / 1.89 ch/s`** (`anomalies=['too_slow_possible_babble_or_silence']`, `w=0`)
+    - Sanitized `20261225_8773dc14-377b-4dca-887e-d3a5469519b7`: **`3.20s / 5.94 ch/s`** (`w=0`, **3.15× faster**)
+- **5/5 Suite E runtime checks passed** (`vanistream_perceived_ttfa_ms=328.4` vs `raw_pro=343.3`, `cache_hit=77.1 ms`, `barge_in_cancel` `leaked_active_turns=0`).
+
+
