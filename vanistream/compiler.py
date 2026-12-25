@@ -168,6 +168,46 @@ def extract_tags(text: str) -> tuple[list[str], list[str]]:
     return known, unknown
 
 
+def dominant_emotion(text: str) -> str | None:
+    """Return the active emotion tag using observed Bulbul v4 Pro precedence (innermost/last wins).
+
+    Live beta run req=20261225_278e326b-4614-4eef-aa53-146863337f0c confirmed that
+    `<whisper><fear>...</fear></whisper>` emits:
+      conflicting tags '<whisper> <fear>' resolved to '<fear>'
+    """
+    stack: list[str] = []
+    last_emo: str | None = None
+    for m in re.finditer(r"<(/?)([a-zA-Z_]+)>", text):
+        closing, raw_tag = m.group(1), m.group(2).lower()
+        if raw_tag not in VALID_EMOTION_TAGS:
+            continue
+        if not closing:
+            stack.append(raw_tag)
+            last_emo = raw_tag
+        elif raw_tag in stack:
+            stack.remove(raw_tag)
+    return last_emo
+
+
+def detect_nested_emotion_conflicts(text: str) -> list[str]:
+    """Lint nested conflicting emotion tags (e.g. <whisper><fear>...</fear></whisper>)."""
+    stack: list[str] = []
+    conflicts: list[str] = []
+    for m in re.finditer(r"<(/?)([a-zA-Z_]+)>", text):
+        closing, raw_tag = m.group(1), m.group(2).lower()
+        if raw_tag not in VALID_EMOTION_TAGS:
+            continue
+        if not closing:
+            if stack and stack[-1] != raw_tag:
+                msg = f"nested tags '<{stack[-1]}>' and '<{raw_tag}>' conflict (Pro resolves to '<{raw_tag}>')"
+                if msg not in conflicts:
+                    conflicts.append(msg)
+            stack.append(raw_tag)
+        elif raw_tag in stack:
+            stack.remove(raw_tag)
+    return conflicts
+
+
 def strip_tags(text: str) -> str:
     """Remove emotion/sound markup so Flash never reads raw tags aloud."""
     cleaned = TAG_PATTERN.sub(" ", text)

@@ -28,6 +28,8 @@ from .cache import AudioCache, CacheKeySpec
 from .circuit_breaker import CircuitBreaker
 from .compiler import (
     compile_script,
+    detect_nested_emotion_conflicts,
+    dominant_emotion,
     extract_tags,
     split_flash_and_pro_beats,
     strip_tags,
@@ -269,11 +271,13 @@ class VaniStreamOrchestrator:
             opener_chunk, beats = split_flash_and_pro_beats(raw, language_code=lang, max_pro_chars=limit)
             full = compile_script(raw, language_code=lang, max_chars=limit)
             rec.tags_used, unknown = extract_tags(raw)
+            nested_conflicts = detect_nested_emotion_conflicts(raw)
             emit({"event": "script_compiled", "turn_id": turn_id,
                   "llm_latency_ms": rec.llm_latency_ms, "full_text": raw,
                   "flash_opener": opener_chunk.text, "pro_beats": [b.text for b in beats],
                   "normalizations": full[0].normalized_changes if full else [],
-                  "tags": rec.tags_used, "unknown_tags": unknown})
+                  "tags": rec.tags_used, "unknown_tags": unknown,
+                  "nested_tag_conflicts": nested_conflicts})
 
             # The plan: an ordered list of (segment name, text, use Pro?).
             plan: list[tuple[str, str, bool]] = []
@@ -356,8 +360,7 @@ class VaniStreamOrchestrator:
                 async def relay(running):
                     nonlocal sent
                     task, feed = running
-                    beat_tags, _ = extract_tags(text)
-                    target_emo = next((t for t in beat_tags if t.islower()), None)
+                    target_emo = dominant_emotion(text)
                     seg_model = cfg.pro_model if pro else cfg.flash_model
                     while (part := await feed.get()) is not None:
                         if not rec.perceived_ttfa_ms:
@@ -424,8 +427,7 @@ class VaniStreamOrchestrator:
                         stitched = res.audio_bytes
                     else:
                         try:
-                            beat_tags, _ = extract_tags(text)
-                            target_emo = next((t for t in beat_tags if t.islower()), None)
+                            target_emo = dominant_emotion(text)
                             stitched = match_rms_and_crossfade(
                                 stitched,
                                 res.audio_bytes,

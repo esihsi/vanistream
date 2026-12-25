@@ -499,8 +499,9 @@
         const buf = await audioCtx.decodeAudioData(b64ToBytes(seg.audio_b64).buffer);
         if (gen !== playGen) return;
         segIndex = seg.index;
-        const tagMatch = typeof seg.text === "string" ? seg.text.match(/<([a-z]+)>/) : null;
-        schedule(buf, true, { emotion: seg.target_emotion || (tagMatch ? tagMatch[1] : null), model: seg.model || null });
+        const tagMatches = typeof seg.text === "string" ? [...seg.text.matchAll(/<([a-z]+)>/gi)] : [];
+        const lastTag = tagMatches.length ? tagMatches[tagMatches.length - 1][1].toLowerCase() : null;
+        schedule(buf, true, { emotion: seg.target_emotion || lastTag, model: seg.model || null });
       }).catch((err) => console.warn("Web Audio decode skipped:", err));
     }
 

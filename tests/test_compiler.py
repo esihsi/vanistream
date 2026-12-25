@@ -71,3 +71,18 @@ def test_validate_codec_rejects_invalid_opus_rate():
     assert validate_codec_sample_rate("opus", 24000) == ("opus", 24000)
     with pytest.raises(ValueError, match="opus"):
         validate_codec_sample_rate("opus", 22050)
+
+
+def test_dominant_emotion_and_nested_conflict_lint():
+    from vanistream.compiler import detect_nested_emotion_conflicts, dominant_emotion
+
+    nested = "<whisper><fear>कोई देख रहा है।</fear></whisper>"
+    assert dominant_emotion(nested) == "fear"
+    conflicts = detect_nested_emotion_conflicts(nested)
+    assert len(conflicts) == 1
+    assert "<whisper>" in conflicts[0] and "<fear>" in conflicts[0]
+
+    clean = "<whisper>चुप रहो</whisper> [SIGH]"
+    assert dominant_emotion(clean) == "whisper"
+    assert detect_nested_emotion_conflicts(clean) == []
+
