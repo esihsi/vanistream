@@ -131,11 +131,20 @@ The container runs as a non-root user, mounts `/data/vanistream_cache` persisten
 * **Reverse proxy note (Nginx/Cloudflare):** Disable response buffering for SSE (`/api/synthesize/stream` already sends `X-Accel-Buffering: no`).
 * **Tag-aware loudness curve:** `match_rms_and_crossfade()` preserves acting contrast (`whisper=-22 dBFS`, `sad=-19.5 dBFS`, `neutral=-17 dBFS`, `angry=-15.5 dBFS`, `shout=-15 dBFS`) instead of boosting whispers up to neutral speech loudness.
 
-## Running Tests
+## Running Tests & Live Evaluation Suite
 
 ```bash
+# Offline unit + integration tests (no API key needed)
 pytest -v
+
+# Full Sarvam-engineer-grade evaluation suite (dry-run / quick / standard / full)
+python scripts/eval_suite.py --dry-run --mode quick
+python scripts/eval_suite.py --mode quick --speakers aparna_hi_customer
+python scripts/eval_suite.py --mode standard --speakers aparna_hi_customer --save-audio
+python scripts/eval_suite.py --mode full --speakers aparna_hi_customer,mukul_hi_suspense --languages hi-IN
 ```
+
+`scripts/eval_suite.py` runs 5 suites (alternating warm latency/jitter, acoustic & silent-clipping matrix, raw vs sanitized adversarial tag A/B, optional closed-loop `saaras:v4` verbatim tag-leak check, and runtime E2E invariants) and writes `results.json` + paste-ready `report.md` under `outputs/eval_suite/<timestamp>/`.
 
 ## Repo Structure
 
@@ -152,7 +161,10 @@ vanistream/
 │   ├── orchestrator.py     # Hybrid Flash->Pro runtime & barge-in registry
 │   └── server.py           # FastAPI SSE server
 ├── scripts/
+│   ├── eval_suite.py       # 5-suite live & dry-run eval harness + report
 │   ├── smoke_test.py       # Hour-1 /stream + TTFA + seam verifier
+│   ├── emotion_probe.py    # Emotion isolation vs stacking probe
+│   ├── diagnose_loudness.py # Windowed RMS drift profiler
 │   └── export_feedback.py  # CLI beta feedback Markdown generator
 ├── web/index.html          # Single-file waterfall studio UI
 └── tests/                  # Unit + async integration tests
