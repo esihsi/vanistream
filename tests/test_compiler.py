@@ -86,3 +86,12 @@ def test_dominant_emotion_and_nested_conflict_lint():
     assert dominant_emotion(clean) == "whisper"
     assert detect_nested_emotion_conflicts(clean) == []
 
+    # Repeated already-open tags from LLM output collapse to a single balanced span
+    spam = "<fear><whisper><fear><whisper>[SIGH] <whisper>मैं <whisper>वहां <whisper>जाती।</whisper></fear>"
+    chunks = compile_script(spam)
+    assert len(chunks) == 1
+    assert chunks[0].text.count("<whisper>") == 1
+    assert chunks[0].text.count("</whisper>") == 1
+    assert chunks[0].text.count("<fear>") == 1
+    assert chunks[0].text.count("</fear>") == 1
+

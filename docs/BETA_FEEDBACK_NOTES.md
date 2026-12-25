@@ -81,6 +81,23 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
 
 ---
 
+## Finding 7 — Deeply nested / repeated tags gracefully deduplicate & confirm last-wins precedence
+- **Model / Lang:** `bulbul:v4-pro`, `hi-IN`
+- **Reproducible `request_id`:** `20261225_72d49010-9749-4ec8-96df-29888bdb8bfe`
+- **Input:** `<fear><whisper><fear><whisper><fear><whisper><fear><whisper><whisper>[SIGH] <whisper>मैं <whisper>वहां <whisper>कभी <whisper>नहीं <whisper>जाती।</whisper> <happy>[LAUGH]</happy></whisper></whisper></whisper></whisper></whisper></whisper></whisper></whisper></fear> </whisper></fear></fear></fear>`
+- **Measured output:** `dur=5.14s`, `rms=-17.3 dBFS`, `4.47 ch/s` (note: feminine Hindi `जाती` confirmed our speaker-gender prompt fix works!)
+- **Captured `x-tts-warnings`:**
+  - `'<whisper>' was repeated 2 times; merged into one`
+  - `'</whisper>' was repeated 8 times; merged into one`
+  - `'</fear>' was repeated 3 times; merged into one`
+  - `conflicting tags '<fear> <whisper> <fear> <whisper> <fear> <whisper> <fear> <whisper>' resolved to '<whisper>'`
+- **Takeaway:**
+  1. Server-side tag sanitizer is rock-solid — zero `400` errors and crystal-clear diagnostic warnings.
+  2. Double-confirms **last/innermost emotion tag wins** (with Finding 6: `<whisper><fear>` → `<fear>`, and here `...<fear><whisper>` → `<whisper>`).
+  3. Notice why this happened: **`sarvam-105b` (and `_balance_tags`) can emit repeated opening/closing tags** when trying to emphasize every word. Fixed client-side by deduplicating already-open tags inside `_balance_tags()`.
+
+---
+
 ## Positive Signals
 - `POST /text-to-speech/stream` is enabled and fast on `bulbul:v4-pro` (`809–814 ms` total for `~8.6s` audio ≈ `10.6×` real-time on warm sockets).
 - `sarvam-prism` routed Devanagari + inline tags accurately (`pro_prob=0.9579`, `emotion=whisper`, `acting_score=3.434`) in `103.5 ms` warm (`175.7 ms` cold).

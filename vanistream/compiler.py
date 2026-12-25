@@ -252,18 +252,31 @@ def _force_split_long_sentence(sentence: str, max_chars: int) -> list[str]:
 
 
 def _balance_tags(pieces: list[str]) -> list[str]:
-    """Close open emotion tags at the end of each chunk and reopen them in the next."""
+    """Close open emotion tags per chunk, reopen in next, and drop duplicate opens/closes."""
     open_tags: list[str] = []
     out: list[str] = []
+    tag_re = re.compile(r"<(/?)([a-zA-Z_]+)>")
     for piece in pieces:
         prefix = "".join(f"<{t}>" for t in open_tags)
-        for m in re.finditer(r"<(/?)([a-zA-Z_]+)>", piece):
+        # Collapse any already-open duplicate tags emitted by an LLM (e.g. <whisper> मैं <whisper> वहां)
+        cleaned_parts: list[str] = []
+        pos = 0
+        for m in tag_re.finditer(piece):
+            cleaned_parts.append(piece[pos : m.start()])
             closing, tag = m.group(1), m.group(2).lower()
+            pos = m.end()
             if not closing:
+                if tag in open_tags:
+                    continue
                 open_tags.append(tag)
-            elif tag in open_tags:
-                open_tags.remove(tag)
-        out.append(prefix + piece + "".join(f"</{t}>" for t in reversed(open_tags)))
+                cleaned_parts.append(f"<{tag}>")
+            else:
+                if tag in open_tags:
+                    open_tags.remove(tag)
+                    cleaned_parts.append(f"</{tag}>")
+        cleaned_parts.append(piece[pos:])
+        body = "".join(cleaned_parts)
+        out.append(prefix + body + "".join(f"</{t}>" for t in reversed(open_tags)))
     return out
 
 
