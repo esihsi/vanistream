@@ -250,7 +250,7 @@ def analyze_wav(wav_bytes: bytes, source_text: str) -> AcousticReport:
     if len(source_text.strip()) >= 12:
         if chars_per_sec > 38.0:
             anomalies.append("too_fast_possible_word_drop")
-        elif chars_per_sec < 3.5:
+        elif chars_per_sec < 5.5:
             anomalies.append("too_slow_possible_babble_or_silence")
     if trailing_silence > 1.5:
         anomalies.append("excessive_trailing_silence")

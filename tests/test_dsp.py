@@ -60,3 +60,14 @@ def test_level_wav_dynamics_tames_whisper_to_angry_spike():
     assert rms_w < rms_a  # keeps dramatic contrast instead of flattening to monotone
     assert rms_a < float(np.sqrt(np.mean(angry**2)))  # tames the loud angry surge
 
+
+def test_analyze_wav_flags_slow_cadence_like_finding_8():
+    sr = 22050
+    t = np.linspace(0, 11.0, sr * 11, endpoint=False, dtype=np.float32)
+    slow_wav = array_to_wav_bytes((0.12 * np.sin(2 * np.pi * 220 * t)).astype(np.float32), sr)
+    text = "उस पुराने मंदिर में कुछ अजीब आवाज़ें आ रही थीं।"  # 47 chars / 11s ≈ 4.27 ch/s
+    rep = analyze_wav(slow_wav, text)
+    assert rep.chars_per_sec < 5.5
+    assert "too_slow_possible_babble_or_silence" in rep.anomalies
+
+

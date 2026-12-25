@@ -143,6 +143,22 @@ def normalize_text(
                 out = pattern.sub(native, out)
                 changes.append(f"entity:{latin}->{native}")
 
+    # Normalize malformed angle-bracket sound tags (e.g. <sigh>...</sigh> -> [SIGH])
+    sound_names = "|".join(sorted(t.lower() for t in VALID_SOUND_TAGS))
+    angle_sound_re = re.compile(rf"<(/?)({sound_names})>", re.IGNORECASE)
+
+    def _replace_sound_tag(match: re.Match[str]) -> str:
+        closing, name = match.group(1), match.group(2).upper()
+        if closing:
+            changes.append(f"tag:{match.group(0)}->removed")
+            return ""
+        replacement = f"[{name}]"
+        changes.append(f"tag:{match.group(0)}->{replacement}")
+        return replacement
+
+    out = angle_sound_re.sub(_replace_sound_tag, out)
+    out = re.sub(r"\s+", " ", out).strip()
+
     return out, changes
 
 

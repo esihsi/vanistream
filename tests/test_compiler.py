@@ -95,3 +95,11 @@ def test_dominant_emotion_and_nested_conflict_lint():
     assert chunks[0].text.count("<fear>") == 1
     assert chunks[0].text.count("</fear>") == 1
 
+    # Malformed angle-bracket sound tags normalize to [TAG] and drop closing </tag>
+    norm_chunks = compile_script("<whisper><sigh>उस पुराने मंदिर में आवाज़ें थीं।</sigh></whisper>")
+    assert len(norm_chunks) == 1
+    assert "[SIGH]" in norm_chunks[0].text
+    assert "<sigh>" not in norm_chunks[0].text.lower()
+    assert "</sigh>" not in norm_chunks[0].text.lower()
+    assert "SIGH" in norm_chunks[0].tags
+
