@@ -131,6 +131,20 @@ def soft_limit_peak(samples: np.ndarray, ceiling: float = 0.891) -> np.ndarray:
     return (shaped * ceiling).astype(np.float32)
 
 
+def soft_limit_pcm16_bytes(pcm_bytes: bytes, ceiling: float = 0.891) -> bytes:
+    """Soft-limit raw interleaved 16-bit PCM bytes in place without touching WAV headers."""
+    if not pcm_bytes or len(pcm_bytes) < 2:
+        return pcm_bytes
+    usable = len(pcm_bytes) - (len(pcm_bytes) % 2)
+    samples = np.frombuffer(pcm_bytes[:usable], dtype=np.int16).astype(np.float32) / 32768.0
+    peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
+    if peak <= ceiling:
+        return pcm_bytes
+    limited = soft_limit_peak(samples, ceiling=ceiling)
+    pcm16 = (np.clip(limited, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
+    return pcm16 + pcm_bytes[usable:]
+
+
 def level_samples_dynamics(
     samples: np.ndarray,
     sample_rate: int,

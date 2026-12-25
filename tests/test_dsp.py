@@ -6,6 +6,7 @@ from vanistream.dsp import (
     generate_demo_wav,
     level_wav_dynamics,
     match_rms_and_crossfade,
+    soft_limit_pcm16_bytes,
     soft_limit_peak,
     wav_bytes_to_array,
 )
@@ -71,3 +72,24 @@ def test_analyze_wav_flags_slow_cadence_like_finding_8():
     assert "too_slow_possible_babble_or_silence" in rep.anomalies
 
 
+def test_soft_limit_pcm16_bytes_limits_peaks_and_preserves_quiet():
+    # Quiet PCM passes through untouched (exact same bytes)
+    quiet = (np.array([0, 4000, -4000, 12000], dtype=np.int16)).tobytes()
+    assert soft_limit_pcm16_bytes(quiet, ceiling=0.891) == quiet
+
+    # Clipped PCM is limited to <= 0.891 full scale
+    loud = (np.array([-32768, 32767, 30000, -31000], dtype=np.int16)).tobytes()
+    limited_bytes = soft_limit_pcm16_bytes(loud, ceiling=0.891)
+    assert len(limited_bytes) == len(loud)
+    limited = np.frombuffer(limited_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+    assert float(np.max(np.abs(limited))) <= 0.892
+
+    # Odd trailing byte is preserved safely without raising or truncating
+    odd = loud + b"\x7f"
+    odd_out = soft_limit_pcm16_bytes(odd, ceiling=0.891)
+    assert len(odd_out) == len(odd)
+    assert odd_out[-1:] == b"\x7f"
+
+    # Empty and single-byte inputs return as-is
+    assert soft_limit_pcm16_bytes(b"") == b""
+    assert soft_limit_pcm16_bytes(b"\x01") == b"\x01"

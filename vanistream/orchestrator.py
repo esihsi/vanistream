@@ -36,7 +36,14 @@ from .compiler import (
     strip_tags,
 )
 from .config import Settings
-from .dsp import AcousticReport, WavPCMStream, analyze_wav, match_rms_and_crossfade
+from .dsp import (
+    AcousticReport,
+    WavPCMStream,
+    analyze_wav,
+    level_wav_dynamics,
+    match_rms_and_crossfade,
+    soft_limit_pcm16_bytes,
+)
 from .sarvam_client import (
     MockSarvamClient,
     PrismDecision,
@@ -324,7 +331,8 @@ class VaniStreamOrchestrator:
 
                 def flush() -> None:
                     if pending:
-                        feed.put_nowait({"pcm_b64": base64.b64encode(pending).decode("ascii"),
+                        safe_pcm = soft_limit_pcm16_bytes(bytes(pending), ceiling=0.891)
+                        feed.put_nowait({"pcm_b64": base64.b64encode(safe_pcm).decode("ascii"),
                                          "sample_rate": wav.sample_rate, "channels": wav.channels})
                         pending.clear()
 
@@ -449,6 +457,15 @@ class VaniStreamOrchestrator:
                         except Exception:
                             pass
 
+                playback_bytes = res.audio_bytes
+                client_fixed = False
+                if cfg.audio_codec == "wav" and report and report.is_clipped:
+                    try:
+                        playback_bytes = level_wav_dynamics(res.audio_bytes, ceiling=0.891)
+                        client_fixed = True
+                    except Exception:
+                        playback_bytes = res.audio_bytes
+
                 emit({"event": "audio_segment", "turn_id": turn_id, "segment": name,
                       "index": index, "model": res.model,
                       "transport": "fallback_flash" if degraded else res.transport,
@@ -459,7 +476,8 @@ class VaniStreamOrchestrator:
                       "emotion_isolated": pro and len(beats) > 1, "request_id": res.request_id,
                       "warnings": res.warnings, "text": text,
                       "acoustic": report.__dict__ if report else None,
-                      "audio_b64": base64.b64encode(res.audio_bytes).decode("ascii"),
+                      "client_fixed": client_fixed,
+                      "audio_b64": base64.b64encode(playback_bytes).decode("ascii"),
                       "stitched_b64": stitched_b64, "codec": res.codec,
                       "sample_rate": res.sample_rate, "streamed": sent > 0})
         except asyncio.CancelledError:

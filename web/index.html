@@ -381,15 +381,30 @@
 
     function ensureMasterBus() {
       if (masterBus) return masterBus;
-      // Gentle broadcast leveler/limiter prevents sudden mid-response jumps and
-      // catches <angry> peak clipping even inside a single raw Pro stream.
+      // Fast broadcast compressor catches sudden [LAUGH]/<angry> transients in 3ms,
+      // followed by a -1.0 dBTP tanh WaveShaperNode soft limiter before output.
       const comp = audioCtx.createDynamicsCompressor();
       comp.threshold.setValueAtTime(-18, audioCtx.currentTime);
-      comp.knee.setValueAtTime(12, audioCtx.currentTime);
-      comp.ratio.setValueAtTime(3.0, audioCtx.currentTime);
-      comp.attack.setValueAtTime(0.02, audioCtx.currentTime);
-      comp.release.setValueAtTime(0.25, audioCtx.currentTime);
-      comp.connect(audioCtx.destination);
+      comp.knee.setValueAtTime(10, audioCtx.currentTime);
+      comp.ratio.setValueAtTime(4.0, audioCtx.currentTime);
+      comp.attack.setValueAtTime(0.003, audioCtx.currentTime);
+      comp.release.setValueAtTime(0.18, audioCtx.currentTime);
+
+      const limiter = audioCtx.createWaveShaper();
+      const n = 2048;
+      const curve = new Float32Array(n);
+      const knee = 0.7;
+      const ceil = 0.891; // -1.0 dBTP
+      const span = ceil - knee;
+      for (let i = 0; i < n; i++) {
+        const x = (i * 2) / (n - 1) - 1;
+        const ax = Math.abs(x);
+        curve[i] = ax <= knee ? x : Math.sign(x) * (knee + span * Math.tanh((ax - knee) / span));
+      }
+      limiter.curve = curve;
+      limiter.oversample = "2x";
+
+      comp.connect(limiter).connect(audioCtx.destination);
       masterBus = comp;
       return masterBus;
     }
@@ -432,12 +447,12 @@
         const baseTarget = emoKey && EMOTION_TARGET_DBFS[emoKey] != null ? targetRms : refRms || targetRms;
         // Clamp tightly (0.65x..1.45x ≈ ±3.2 dB) so a quiet onset never doubles volume.
         segGain = Math.min(1.45, Math.max(0.65, baseTarget / rms));
-        if (peak * segGain > 0.94) segGain = 0.94 / peak;
+        if (peak * segGain > 0.891) segGain = 0.891 / peak;
       } else if (!newSegment && rms > 0.01) {
         // Gentle per-chunk drift correction respecting the segment's emotion target.
         const est = Math.min(1.45, Math.max(0.65, targetRms / rms));
         segGain = segGain * 0.75 + est * 0.25;
-        if (peak * segGain > 0.94) segGain = 0.94 / peak;
+        if (peak * segGain > 0.891) segGain = 0.891 / peak;
       }
       const overlap = newSegment && !first ? fade : 0;
       const startAt = first ? now : Math.max(now, nextStart - overlap);
@@ -608,6 +623,7 @@
             <span class="tag ${isPro ? "pro" : "flash"}">${esc(evt.segment)}</span>
             <span class="tag">${esc(evt.model)} (${esc(evt.transport)})</span>
             ${evt.cache_hit ? `<span class="tag cache">CACHE HIT</span>` : ""}
+            ${evt.client_fixed ? `<span class="tag cache">CLIENT -1dBTP</span>` : ""}
             ${evt.degraded_reason ? `<span class="tag warn">${esc(evt.degraded_reason)}</span>` : ""}
           </div>
           <div>TTFA ${Math.round(evt.ttfa_ms)} ms</div>
