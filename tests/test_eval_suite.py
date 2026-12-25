@@ -57,6 +57,14 @@ def test_stt_fidelity_detects_leaked_tags_and_respects_whisper_floor():
     assert normal["recall_floor"] == 0.45
     assert normal["low_recall"] is True
 
+    xscript = eval_suite.check_stt_fidelity(
+        "On 3 November we paid 1250 rupees in Varanasi for the ticket.",
+        "ऑन 3 नवंबर वी पेड 1250 रुपीज़ इन वाराणसी फॉर द टिकट",
+        tags=[],
+    )
+    assert xscript["cross_script"] is True
+    assert xscript["low_recall"] is False
+
 
 async def test_eval_suite_runtime_and_report_with_fast_mock():
     settings = Settings(sarvam_api_key="")

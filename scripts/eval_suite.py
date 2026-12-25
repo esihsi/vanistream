@@ -172,6 +172,22 @@ def tokenize_multilingual(text: str) -> list[str]:
     return [tok for tok in SPLIT_TOKEN_RE.split(cleaned) if tok]
 
 
+def _is_mostly_latin(tokens: list[str]) -> bool:
+    if not tokens:
+        return False
+    joined = "".join(tokens)
+    latin = sum(1 for ch in joined if "a" <= ch <= "z")
+    return (latin / max(len(joined), 1)) >= 0.7
+
+
+def _is_mostly_indic(tokens: list[str]) -> bool:
+    if not tokens:
+        return False
+    joined = "".join(tokens)
+    indic = sum(1 for ch in joined if "\u0900" <= ch <= "\u0dff")
+    return (indic / max(len(joined), 1)) >= 0.5
+
+
 def check_stt_fidelity(source_text: str, transcript: str, tags: list[str] | None = None) -> dict[str, Any]:
     """Detect spoken tag leaks and severe word drops from a Saaras verbatim transcript."""
     src_tokens = tokenize_multilingual(source_text)
@@ -184,6 +200,7 @@ def check_stt_fidelity(source_text: str, transcript: str, tags: list[str] | None
     check_vocab = tag_words_in_case or TAG_LEAK_WORDS
     leaked_tags = sorted(w for w in check_vocab if w in hyp_set and w not in src_set)
 
+    cross_script = _is_mostly_latin(src_tokens) and _is_mostly_indic(hyp_tokens)
     # Exact token overlap recall (soft signal for cross-script/Hinglish transcripts).
     recall = (len(src_set & hyp_set) / len(src_set)) if src_set else 1.0
     is_quiet_or_fx = bool({"whisper", "cry", "cough"} & {t.lower() for t in (tags or [])})
@@ -193,7 +210,8 @@ def check_stt_fidelity(source_text: str, transcript: str, tags: list[str] | None
     return {
         "token_recall": round(recall, 3),
         "recall_floor": recall_floor,
-        "low_recall": recall < recall_floor and len(src_set) >= 3,
+        "cross_script": cross_script,
+        "low_recall": (not cross_script) and recall < recall_floor and len(src_set) >= 3,
         "leaked_tags": leaked_tags,
     }
 
@@ -763,9 +781,13 @@ def render_markdown_report(data: dict[str, Any]) -> str:
                     flags.append(f"LEAK:{','.join(stt['leaked_tags'])}")
                 if stt.get("low_recall"):
                     flags.append(f"LOW_RECALL:{stt['token_recall']}")
-                stt_col = " ".join(flags) if flags else f"ok ({stt['token_recall']})"
                 if flags:
+                    stt_col = " ".join(flags)
                     feedback_candidates.append(r)
+                elif stt.get("cross_script"):
+                    stt_col = "x-script (ok)"
+                else:
+                    stt_col = f"ok ({stt['token_recall']})"
         if r.get("silent_clip") or r.get("anomalies"):
             feedback_candidates.append(r)
         warn_str = ", ".join(r["warnings"]) if r["warnings"] else "[]"

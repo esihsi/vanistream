@@ -40,9 +40,12 @@ from .dsp import (
     AcousticReport,
     WavPCMStream,
     analyze_wav,
+    array_to_wav_bytes,
     level_wav_dynamics,
     match_rms_and_crossfade,
     soft_limit_pcm16_bytes,
+    soft_limit_peak,
+    wav_bytes_to_array,
 )
 from .sarvam_client import (
     MockSarvamClient,
@@ -459,9 +462,13 @@ class VaniStreamOrchestrator:
 
                 playback_bytes = res.audio_bytes
                 client_fixed = False
-                if cfg.audio_codec == "wav" and report and report.is_clipped:
+                if cfg.audio_codec == "wav" and report and (report.is_clipped or report.peak_amplitude > 0.891):
                     try:
-                        playback_bytes = level_wav_dynamics(res.audio_bytes, ceiling=0.891)
+                        if report.is_clipped:
+                            playback_bytes = level_wav_dynamics(res.audio_bytes, ceiling=0.891)
+                        else:
+                            samples, sr = wav_bytes_to_array(res.audio_bytes)
+                            playback_bytes = array_to_wav_bytes(soft_limit_peak(samples, ceiling=0.891), sr)
                         client_fixed = True
                     except Exception:
                         playback_bytes = res.audio_bytes

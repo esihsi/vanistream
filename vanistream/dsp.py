@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import io
 import math
+import re
 import wave
 from dataclasses import dataclass, field
 
 import numpy as np
+
+_TAG_STRIP_RE = re.compile(r"</?[a-zA-Z_]+>|\[[A-Z_]+\]")
 
 
 @dataclass(frozen=True)
@@ -224,7 +227,8 @@ def analyze_wav(wav_bytes: bytes, source_text: str) -> AcousticReport:
     """Compute lightweight acoustic sanity invariants for a synthesized WAV."""
     samples, sr = wav_bytes_to_array(wav_bytes)
     duration_sec = float(len(samples) / sr) if sr > 0 else 0.0
-    clean_chars = max(1, len(source_text.strip()))
+    spoken_text = re.sub(r"\s+", " ", _TAG_STRIP_RE.sub(" ", source_text)).strip()
+    clean_chars = max(1, len(spoken_text))
     chars_per_sec = clean_chars / max(duration_sec, 0.01)
 
     if len(samples) == 0:

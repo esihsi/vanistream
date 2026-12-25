@@ -93,3 +93,15 @@ def test_soft_limit_pcm16_bytes_limits_peaks_and_preserves_quiet():
     # Empty and single-byte inputs return as-is
     assert soft_limit_pcm16_bytes(b"") == b""
     assert soft_limit_pcm16_bytes(b"\x01") == b"\x01"
+
+
+def test_analyze_wav_strips_tags_for_chars_per_sec():
+    sr = 22050
+    t = np.linspace(0, 9.0, sr * 9, endpoint=False, dtype=np.float32)
+    wav = array_to_wav_bytes((0.12 * np.sin(2 * np.pi * 220 * t)).astype(np.float32), sr)
+    # 19 spoken chars buried inside 4 cross-closed emotion tags -> ~2.1 ch/s, NOT ~9 ch/s
+    tagged = "<whisper>अचानक <fear>कोई <shout>चीखता हुआ <sad>[SIGH]</whisper> </sad></shout></fear>"
+    rep = analyze_wav(wav, tagged)
+    assert rep.chars_per_sec < 3.5
+    assert "too_slow_possible_babble_or_silence" in rep.anomalies
+

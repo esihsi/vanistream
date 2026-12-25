@@ -132,3 +132,43 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
 ## Positive Signals
 - `POST /text-to-speech/stream` is enabled and fast on `bulbul:v4-pro` (`809–814 ms` total for `~8.6s` audio ≈ `10.6×` real-time on warm sockets).
 - `sarvam-prism` routed Devanagari + inline tags accurately (`pro_prob=0.9579`, `emotion=whisper`, `acting_score=3.434`) in `103.5 ms` warm (`175.7 ms` cold).
+- **0 / 22 spoken tag leaks** verified via `saaras:v4` (`mode="verbatim"`) across both `aparna_hi_customer` and `mukul_hi_suspense`; clean `<whisper>`, `<sad>+[SIGH]`, and `<fear>` clips hit **`1.0` token recall**.
+
+---
+
+## Multi-Voice Full Eval Suite (`20261225_141749`, `aparna_hi_customer` + `mukul_hi_suspense`, `hi-IN`)
+
+### Unbiased Alternating Streaming Latency (`n=6` per model per voice, sockets warmed)
+| Speaker | Model | Header p50/p95 | PCM TTFA p50/p95 | Total p50 | RTF p50 | Jitter p95/max | Loudness Gap (F−P) | Runway p50/min | Silent Clips |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `aparna_hi_customer` | `bulbul:v4-flash` | 58.6 / 81.65 ms | 126.75 / 150.57 ms | 482.9 ms | 0.11 | 132.84 / 244.4 ms | +7.21 dB* | +4244 / +3858 ms | 1 |
+| `aparna_hi_customer` | `bulbul:v4-pro` | 79.7 / 98.22 ms | 127.55 / 140.35 ms | 692.75 ms | 0.10 | 202.49 / 262.4 ms | — | — | 0 |
+| `mukul_hi_suspense` | `bulbul:v4-flash` | 98.65 / 143.88 ms | 145.45 / 196.8 ms | 582.5 ms | 0.12 | 144.98 / 292.2 ms | +8.04 dB* | +4563 / +4282 ms | 0 |
+| `mukul_hi_suspense` | `bulbul:v4-pro` | 77.05 / 127.32 ms | 137.35 / 177.0 ms | 729.2 ms | 0.10 | 168.49 / 292.4 ms | — | — | 0 |
+
+*\*Honest note:* Suite A's Pro prompt used `<whisper>` (`-30.8 dBFS` isolated on Aparna, `-26.8 dBFS` on Mukul) against a neutral Flash opener, so `+7.21` / `+8.04 dB` combines the baseline Flash–Pro gap with genuine whisper attenuation.
+
+- **Key latency finding:** Warm `bulbul:v4-pro` `/stream` matches `bulbul:v4-flash` PCM TTFA (`127.55 ms` vs `126.75 ms` on Aparna; `137.35 ms` vs `145.45 ms` on Mukul; `RTF 0.10`). Header `44B` flush understates real PCM TTFA by `~47–68 ms`.
+- **Key jitter finding:** Inter-chunk arrival gaps reach **`133–202 ms` p95 / `244–292 ms` max**, so live players need a **`250–350 ms` jitter buffer** to avoid underruns.
+- **Honest architectural implication:** When Pro streaming is warm and healthy, hybrid TTFA speedup is modest (`232.5 ms` vs `242.7 ms`, `+10.2 ms` in Suite E); VaniStream's biggest value in steady state is **resilience (`429`/timeout fallback), cost routing, loudness/clipping protection, and cross-closed tag sanitization**.
+
+### Silent `0.0 dBFS` Clipping Confirmed Across Neutral, English, Flash, and Second Voice
+- `aparna_hi_customer` `neutral_hi` (`20261225_34ae584c-db55-4038-91d2-04f30132a7be`): `peak=0.00 dBFS`, `clipped=1`, `warn=[]` (plain neutral Hindi!)
+- `aparna_hi_customer` `prep_fraction_compiled` (`20261225_cb496787-defe-45f4-9bec-f20d04e1cee0`): `peak=0.00 dBFS`, `clipped=1`, `warn=[]` (plain compiled English!)
+- `aparna_hi_customer` `bulbul:v4-flash` Suite A: `1` silent clip (`warn=[]`)
+- `mukul_hi_suspense` `f9_cross_closed_4way` (`20261225_316bdca5-c1c0-411b-93d4-ee9299b7216a`): `dur=9.03s`, `peak=0.00 dBFS`, `clipped=1`, `warn=[]`
+
+### Adversarial Tag Sanitization A/B Proof (`flatten_conflicting_emotions()`)
+- **`f8_cross_closed_3way`:**
+  - `aparna_hi_customer`: `13.83s (w=1)` → **`8.88s (w=0)`** (`20261225_ce2a2499-518f-47df-bfb7-31f9c38fa840` vs `20261225_095841ff-8cca-431e-983c-bed0e6299c64`, **-36% duration**)
+  - `mukul_hi_suspense`: `9.03s (w=1)` → **`6.56s (w=0)`** (`20261225_510f50f7-ac64-49f9-9227-9e67f0bb4f3d` vs `20261225_42bf7d79-8ab5-40c2-b47d-12c0e3829a67`, **-27% duration**)
+- **`f9_cross_closed_4way`:**
+  - `aparna_hi_customer`: `11.27s (w=0)` → **`3.60s (w=0)`** (`20261225_b3f4921e-cb23-4b1f-a7d1-c23734189a21` vs `20261225_26c4c298-11b8-4c1e-a8d9-4fca07e43548`, **3.13× faster!**)
+  - `mukul_hi_suspense`: `9.03s (clip=1, w=0)` → **`3.60s (clip=0, w=0)`** (`20261225_316bdca5-c1c0-411b-93d4-ee9299b7216a` vs `20261225_8bb7ef79-405c-47a5-8576-df0e7a0e4263`, **2.51× faster + clipping eliminated!**)
+- **8 / 8** sanitized calls returned `0` warnings and `0` clipped samples.
+
+### Tooling Bugs Caught & Fixed From This Live Run
+1. `vanistream/dsp.py`: `analyze_wav()` now strips `<...>` / `[...]` tags before computing `chars_per_sec` so dense malformed tags cannot inflate speech rate and hide collapsed cadence.
+2. `vanistream/orchestrator.py`: hot-peak limiter trigger tightened from `report.is_clipped` (`>= 0.995`) to `report.is_clipped or report.peak_amplitude > 0.891` (`-1.0 dBTP`), fixing Suite E's `-0.57 dBFS` peak overshoot.
+3. `scripts/eval_suite.py`: `check_stt_fidelity()` now flags Latin-source → Indic-transcript outputs as `x-script (ok)` instead of false `LOW_RECALL: 0.0` alarms under `language_code="hi-IN"`.
+
