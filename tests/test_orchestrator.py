@@ -115,7 +115,16 @@ async def test_stacked_emotions_split_into_parallel_isolated_pro_beats(tmp_path)
     ]
     segments = [e["segment"] for e in events if e["event"] == "audio_segment"]
     assert segments == ["flash_opener", "pro_beat_1", "pro_beat_2"]
-    pro_events = [e for e in events if e.get("segment", "").startswith("pro_beat_")]
+    pro_events = [
+        e for e in events
+        if e["event"] == "audio_segment" and e.get("segment", "").startswith("pro_beat_")
+    ]
     assert all(e.get("emotion_isolated") is True for e in pro_events)
     assert pro_events[-1]["stitched_b64"] is not None
+    chunk_emos = {
+        e["segment"]: e["target_emotion"]
+        for e in events
+        if e["event"] == "audio_chunk" and e.get("segment", "").startswith("pro_beat_")
+    }
+    assert chunk_emos == {"pro_beat_1": "whisper", "pro_beat_2": "angry"}
 

@@ -356,8 +356,39 @@
       return out;
     }
 
+    // Mirror server EMOTION_TARGET_DBFS so browser streaming never boosts <whisper>
+    // up to neutral loudness or locks an extreme gain from a quiet 250ms breath.
+    const EMOTION_TARGET_DBFS = {
+      whisper: -22.0,
+      sad: -19.5,
+      fear: -18.5,
+      nervous: -18.5,
+      neutral: -17.0,
+      happy: -16.5,
+      excited: -16.0,
+      angry: -15.5,
+      shout: -15.0,
+    };
+
     let playGen = 0, nextStart = 0, playChain = Promise.resolve(), gapMs = 0;
     let segIndex = null, segGain = 1, refRms = 0, held = [], heldSec = 0;
+    let masterBus = null;
+    let segMeta = { emotion: null, model: null };
+
+    function ensureMasterBus() {
+      if (masterBus) return masterBus;
+      // Gentle broadcast leveler/limiter prevents sudden mid-response jumps and
+      // catches <angry> peak clipping even inside a single raw Pro stream.
+      const comp = audioCtx.createDynamicsCompressor();
+      comp.threshold.setValueAtTime(-18, audioCtx.currentTime);
+      comp.knee.setValueAtTime(12, audioCtx.currentTime);
+      comp.ratio.setValueAtTime(3.0, audioCtx.currentTime);
+      comp.attack.setValueAtTime(0.02, audioCtx.currentTime);
+      comp.release.setValueAtTime(0.25, audioCtx.currentTime);
+      comp.connect(audioCtx.destination);
+      masterBus = comp;
+      return masterBus;
+    }
 
     function stopAllAudio() {
       playGen++;
@@ -366,6 +397,7 @@
       nextStart = 0;
       gapMs = 0;
       segIndex = null; segGain = 1; refRms = 0; held = []; heldSec = 0;
+      segMeta = { emotion: null, model: null };
       playChain = Promise.resolve();
     }
 
@@ -380,16 +412,28 @@
       return { rms: n ? Math.sqrt(sum / n) : 0, peak };
     }
 
-    // Put one buffer on the timeline. A new segment crossfades in and is level-matched.
-    function schedule(buf, newSegment) {
+    // Put one buffer on the timeline. Smoothly transitions gain instead of jumping +/-6 dB.
+    function schedule(buf, newSegment, meta = segMeta) {
       const fade = 0.045;
       const first = nextStart === 0;
       const now = audioCtx.currentTime + 0.02;
-      if (newSegment) {
-        const { rms, peak } = loudness(buf.getChannelData(0));
-        if (!refRms) refRms = rms;
-        segGain = rms && refRms ? Math.min(2, Math.max(0.5, refRms / rms)) : 1;
-        if (peak * segGain > 0.95) segGain = 0.95 / peak;
+      const { rms, peak } = loudness(buf.getChannelData(0));
+      const emoKey = meta && meta.emotion ? String(meta.emotion).toLowerCase() : null;
+      const targetRms =
+        emoKey && EMOTION_TARGET_DBFS[emoKey] != null
+          ? Math.pow(10, EMOTION_TARGET_DBFS[emoKey] / 20)
+          : refRms || Math.pow(10, -17.0 / 20);
+      if (newSegment && rms > 0.005) {
+        if (!emoKey && !refRms) refRms = rms;
+        const baseTarget = emoKey && EMOTION_TARGET_DBFS[emoKey] != null ? targetRms : refRms || targetRms;
+        // Clamp tightly (0.65x..1.45x ≈ ±3.2 dB) so a quiet onset never doubles volume.
+        segGain = Math.min(1.45, Math.max(0.65, baseTarget / rms));
+        if (peak * segGain > 0.94) segGain = 0.94 / peak;
+      } else if (!newSegment && rms > 0.01) {
+        // Gentle per-chunk drift correction respecting the segment's emotion target.
+        const est = Math.min(1.45, Math.max(0.65, targetRms / rms));
+        segGain = segGain * 0.75 + est * 0.25;
+        if (peak * segGain > 0.94) segGain = 0.94 / peak;
       }
       const overlap = newSegment && !first ? fade : 0;
       const startAt = first ? now : Math.max(now, nextStart - overlap);
@@ -397,7 +441,7 @@
       const src = audioCtx.createBufferSource();
       const gain = audioCtx.createGain();
       src.buffer = buf;
-      src.connect(gain).connect(audioCtx.destination);
+      src.connect(gain).connect(ensureMasterBus());
       if (overlap) {
         gain.gain.setValueAtTime(0, startAt);
         gain.gain.linearRampToValueAtTime(segGain, startAt + fade);
@@ -416,8 +460,9 @@
       let at = 0;
       for (const h of held) { buf.getChannelData(0).set(h.data, at); at += h.data.length; }
       const isNew = held[0].isNew;
+      const meta = held[0].meta || segMeta;
       held = []; heldSec = 0;
-      schedule(buf, isNew);
+      schedule(buf, isNew, meta);
     }
 
     // Streamed PCM: hold a small cushion against jitter, then schedule back to back.
@@ -431,12 +476,16 @@
       playChain = playChain.then(() => {
         if (gen !== playGen) return;
         const isNew = evt.index !== segIndex;
-        if (isNew) { flushHeld(); segIndex = evt.index; }
-        held.push({ data, rate: evt.sample_rate, isNew });
+        if (isNew) {
+          flushHeld();
+          segIndex = evt.index;
+          segMeta = { emotion: evt.target_emotion || null, model: evt.model || null };
+        }
+        held.push({ data, rate: evt.sample_rate, isNew, meta: segMeta });
         heldSec += data.length / evt.sample_rate;
-        // Bigger cushion at a segment start or when the speaker has run dry.
+        // Wait slightly longer (0.45s) on a brand-new segment so RMS isn't skewed by a leading breath.
         const dry = held[0].isNew || nextStart <= audioCtx.currentTime;
-        if (heldSec >= (dry ? 0.25 : 0.1)) flushHeld();
+        if (heldSec >= (dry ? (held[0].isNew ? 0.45 : 0.25) : 0.15)) flushHeld();
       });
     }
 
@@ -450,7 +499,8 @@
         const buf = await audioCtx.decodeAudioData(b64ToBytes(seg.audio_b64).buffer);
         if (gen !== playGen) return;
         segIndex = seg.index;
-        schedule(buf, true);
+        const tagMatch = typeof seg.text === "string" ? seg.text.match(/<([a-z]+)>/) : null;
+        schedule(buf, true, { emotion: seg.target_emotion || (tagMatch ? tagMatch[1] : null), model: seg.model || null });
       }).catch((err) => console.warn("Web Audio decode skipped:", err));
     }
 

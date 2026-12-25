@@ -352,11 +352,22 @@ class VaniStreamOrchestrator:
                 async def relay(running):
                     nonlocal sent
                     task, feed = running
+                    beat_tags, _ = extract_tags(text)
+                    target_emo = next((t for t in beat_tags if t.islower()), None)
+                    seg_model = cfg.pro_model if pro else cfg.flash_model
                     while (part := await feed.get()) is not None:
                         if not rec.perceived_ttfa_ms:
                             rec.perceived_ttfa_ms = round(elapsed(), 1)
                         sent += 1
-                        emit({"event": "audio_chunk", "turn_id": turn_id, "index": index, **part})
+                        emit({
+                            "event": "audio_chunk",
+                            "turn_id": turn_id,
+                            "index": index,
+                            "segment": name,
+                            "model": seg_model,
+                            "target_emotion": target_emo,
+                            **part,
+                        })
                     return await task
 
                 try:
