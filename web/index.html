@@ -509,8 +509,8 @@
         const left = Math.min(95, (b.start / denom) * 100);
         const width = Math.max(2, Math.min(100 - left, (b.dur / denom) * 100));
         return `<div class="wf-row">
-          <div class="wf-label">${b.label}</div>
-          <div class="wf-track"><div class="wf-bar" style="left:${left}%;width:${width}%;background:${b.color}"></div></div>
+          <div class="wf-label">${esc(b.label)}</div>
+          <div class="wf-track"><div class="wf-bar" style="left:${left}%;width:${width}%;background:${esc(b.color)}"></div></div>
           <div class="wf-val">${Math.round(b.dur)} ms</div>
         </div>`;
       }).join("");
@@ -527,9 +527,9 @@
       ).join("");
       $("prismBox").innerHTML = `
         <div class="muted" style="margin-bottom:8px">
-          P(needs_pro_acting) = <strong style="color:var(--text)">${evt.pro_probability}</strong> ·
-          score = <strong style="color:var(--text)">${evt.acting_score}/4</strong> ·
-          ${evt.latency_ms} ms
+          P(needs_pro_acting) = <strong style="color:var(--text)">${esc(evt.pro_probability)}</strong> ·
+          score = <strong style="color:var(--text)">${esc(evt.acting_score)}/4</strong> ·
+          ${esc(evt.latency_ms)} ms
         </div>${rows}`;
     }
 
@@ -545,19 +545,20 @@
         : "";
       const el = document.createElement("div");
       el.className = "seg";
-      const src = `data:audio/${evt.codec || "wav"};base64,${evt.audio_b64}`;
+      const safeCodec = /^[a-z0-9]+$/i.test(evt.codec || "wav") ? (evt.codec || "wav") : "wav";
+      const src = `data:audio/${safeCodec};base64,${evt.audio_b64}`;
       el.innerHTML = `
         <div class="seg-head">
           <div>
             <span class="tag ${isPro ? "pro" : "flash"}">${esc(evt.segment)}</span>
             <span class="tag">${esc(evt.model)} (${esc(evt.transport)})</span>
             ${evt.cache_hit ? `<span class="tag cache">CACHE HIT</span>` : ""}
-            ${evt.degraded_reason ? `<span class="tag warn">${evt.degraded_reason}</span>` : ""}
+            ${evt.degraded_reason ? `<span class="tag warn">${esc(evt.degraded_reason)}</span>` : ""}
           </div>
           <div>TTFA ${Math.round(evt.ttfa_ms)} ms</div>
         </div>
         <div>${esc(evt.text)}</div>
-        <div class="muted" style="margin-top:4px">${acStr} ${evt.request_id ? `· req=${evt.request_id}` : ""}</div>
+        <div class="muted" style="margin-top:4px">${esc(acStr)} ${evt.request_id ? `· req=${esc(evt.request_id)}` : ""}</div>
         <div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">${warnTags}${anomalies}</div>
         <audio controls src="${src}"></audio>
       `;
@@ -594,6 +595,10 @@
           }),
           signal: activeAbort.signal,
         });
+        if (!res.ok) {
+          const errBody = await res.text().catch(() => "");
+          throw new Error(`HTTP ${res.status}: ${errBody.slice(0, 180)}`);
+        }
         const reader = res.body.getReader();
         const dec = new TextDecoder();
         let buf = "";
@@ -713,6 +718,11 @@
           fd.append("file", blob, "mic.wav");
           $("statusLine").textContent = "Transcribing via Saaras v4…";
           const r = await fetch("/api/transcribe", { method: "POST", body: fd });
+          if (!r.ok) {
+            const err = await r.text().catch(() => "");
+            $("statusLine").textContent = `Transcribe failed (HTTP ${r.status}): ${err.slice(0, 140)}`;
+            return;
+          }
           const d = await r.json();
           if (d.transcript) {
             $("promptInput").value = d.transcript;

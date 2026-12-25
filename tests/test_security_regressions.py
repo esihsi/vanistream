@@ -1,0 +1,119 @@
+import asyncio
+
+from fastapi.testclient import TestClient
+
+from vanistream.cache import AudioCache, CacheKeySpec
+from vanistream.circuit_breaker import CircuitBreaker
+from vanistream.compiler import split_flash_and_pro_beats
+from vanistream.config import Settings
+from vanistream.orchestrator import TurnRequest
+from vanistream.server import create_app
+
+
+def _make_app_and_client(tmp_path, **overrides):
+    settings = Settings(
+        mode="mock",
+        cache_dir=tmp_path / "cache",
+        telemetry_file=tmp_path / "cache" / "telemetry.jsonl",
+        **overrides,
+    )
+    app = create_app(settings)
+    return app, TestClient(app)
+
+
+def test_synthesize_stream_returns_200_sse_not_422(tmp_path):
+    """Regression for PEP 563 closure-scoped Pydantic body breaking POST /api/synthesize/stream."""
+    _, client = _make_app_and_client(tmp_path)
+    r = client.post(
+        "/api/synthesize/stream",
+        json={"text": "hello world test", "mode": "flash_only", "direct_script": True},
+    )
+    assert r.status_code == 200
+    assert "text/event-stream" in r.headers["content-type"]
+    assert "turn_started" in r.text
+    assert "turn_complete" in r.text
+
+
+def test_whitespace_only_prompt_rejected(tmp_path):
+    _, client = _make_app_and_client(tmp_path)
+    r = client.post("/api/synthesize/stream", json={"text": "   \n\t  "})
+    assert r.status_code == 422
+
+
+def test_xff_cannot_bypass_rate_limit_by_default(tmp_path):
+    _, client = _make_app_and_client(tmp_path, rate_limit_rpm=2)
+    statuses = [
+        client.post(
+            "/api/transcribe",
+            headers={"X-Forwarded-For": f"10.0.0.{i}"},
+            files={"file": ("a.wav", b"1234", "audio/wav")},
+        ).status_code
+        for i in range(4)
+    ]
+    assert statuses == [200, 200, 429, 429]
+
+
+def test_breaker_ignores_400_and_limits_half_open_to_single_probe():
+    now = [0.0]
+    cb = CircuitBreaker(failure_threshold=2, cooldown_sec=10.0, clock=lambda: now[0])
+    # Caller errors must never open the global circuit breaker
+    cb.record_failure(status_code=400)
+    cb.record_failure(status_code=403)
+    cb.record_failure(status_code=422)
+    assert cb.snapshot().state == "closed"
+    assert cb.allow_request() is True
+
+    # Real 429 opens breaker; after cooldown only 1 probe passes
+    cb.record_failure(status_code=429, retry_after_sec=10.0)
+    now[0] = 11.0
+    assert [cb.allow_request() for _ in range(4)] == [True, False, False, False]
+    cb.record_success()
+    assert cb.snapshot().state == "closed"
+
+
+def test_cache_refuses_empty_and_header_only_wav(tmp_path):
+    cache = AudioCache(tmp_path / "c")
+    spec = CacheKeySpec(model="bulbul:v4-pro", speaker="s", language_code="hi-IN", text="hi")
+    assert cache.put(spec, b"") == ""
+    assert cache.put(spec, b"RIFF" + b"\x00" * 40) == ""
+    assert cache.get(spec) is None
+
+    # Codec path traversal characters are stripped
+    evil = CacheKeySpec(model="m", speaker="s", language_code="hi-IN", text="x", codec="wav/../../pwn")
+    assert cache.put(evil, b"x" * 200)
+    assert all(p.parent == tmp_path / "c" for p in (tmp_path / "c").iterdir())
+
+
+def test_duplicate_active_turn_id_rejected_with_409(tmp_path):
+    app, client = _make_app_and_client(tmp_path)
+    orch = app.state.orchestrator
+    orch.client.simulated_pro_ttfa_ms = 500
+
+    async def run():
+        async def consume():
+            return [e["event"] async for e in orch.run_turn_events(
+                TurnRequest(text="hi story!", mode="raw_pro", turn_id="dup-1")
+            )]
+
+        t1 = asyncio.create_task(consume())
+        await asyncio.sleep(0.05)
+        assert orch.is_turn_active("dup-1") is True
+        r_dup = client.post(
+            "/api/synthesize/stream",
+            json={"text": "another prompt", "mode": "flash_only", "turn_id": "dup-1"},
+        )
+        assert r_dup.status_code == 409
+        orch.cancel_turn("dup-1")
+        await t1
+
+    asyncio.run(run())
+
+
+def test_compiler_handles_fraction_units_and_mismatched_tag_case():
+    op, _ = split_flash_and_pro_beats("meet for 3/4 cup of chai")
+    assert "3/4" in op.text
+    assert "April" not in op.text
+
+    _, pro = split_flash_and_pro_beats("<Angry>Stop it</ANGRY>")
+    assert len(pro) == 1
+    assert pro[0].text.count("</") == 1

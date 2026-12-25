@@ -372,6 +372,12 @@ class SarvamClient:
         body = resp.json()
         audios = body.get("audios") or []
         audio_bytes = base64.b64decode("".join(audios))
+        if not audio_bytes or (audio_bytes.startswith(b"RIFF") and len(audio_bytes) <= 44):
+            raise SarvamAPIError(
+                f"TTS REST returned empty/truncated audio on {model}",
+                status_code=502,
+                request_id=_extract_request_id(resp.headers, body),
+            )
         return TTSResult(
             audio_bytes=audio_bytes,
             codec=use_codec,
@@ -461,10 +467,17 @@ class SarvamClient:
         except httpx.TimeoutException as exc:
             raise SarvamAPIError(f"TTS stream timeout after {timeout}s for {model}", status_code=504) from exc
 
+        raw_audio = b"".join(chunks)
+        if not raw_audio or (raw_audio.startswith(b"RIFF") and len(raw_audio) <= wav_header_bytes):
+            raise SarvamAPIError(
+                f"TTS stream ended with empty/header-only audio on {model}",
+                status_code=502,
+                request_id=_extract_request_id(headers),
+            )
         total_ms = (time.perf_counter() - t0) * 1000.0
         final_ttfa = round(ttfa_ms if ttfa_ms is not None else total_ms, 1)
         return TTSResult(
-            audio_bytes=b"".join(chunks),
+            audio_bytes=raw_audio,
             codec=use_codec,
             sample_rate=use_sr,
             model=model,

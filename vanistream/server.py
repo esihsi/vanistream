@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .config import Settings
 from .orchestrator import TurnRequest, VaniStreamOrchestrator
@@ -30,10 +30,29 @@ from .security import TURN_ID_RE, SlidingWindowRateLimiter, verify_bearer_token
 WEB_INDEX = Path(__file__).resolve().parent.parent / "web" / "index.html"
 
 
-def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+class SynthesizePayload(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2500)
+    mode: str = Field("vanistream", pattern="^(vanistream|raw_pro|flash_only)$")
+    language_code: str | None = Field(default=None, max_length=16)
+    direct_script: bool = False
+    flash_speaker: str | None = Field(default=None, max_length=80)
+    pro_speaker: str | None = Field(default=None, max_length=80)
+    turn_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+
+    @field_validator("text")
+    @classmethod
+    def _reject_blank_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("text must not be empty or whitespace only")
+        return stripped
+
+
+def _client_ip(request: Request, trust_proxy: bool = False) -> str:
+    if trust_proxy:
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
 
@@ -136,22 +155,13 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             )
 
     def check_rate_limit(request: Request) -> None:
-        allowed, retry_after = limiter.allow(_client_ip(request))
+        allowed, retry_after = limiter.allow(_client_ip(request, trust_proxy=cfg.trust_proxy))
         if not allowed:
             raise HTTPException(
                 status_code=429,
                 detail="Rate limit exceeded. Slow down and retry.",
                 headers={"Retry-After": str(int(retry_after))},
             )
-
-    class SynthesizePayload(BaseModel):
-        text: str = Field(..., min_length=1, max_length=2500)
-        mode: str = Field("vanistream", pattern="^(vanistream|raw_pro|flash_only)$")
-        language_code: str | None = Field(default=None, max_length=16)
-        direct_script: bool = False
-        flash_speaker: str | None = Field(default=None, max_length=80)
-        pro_speaker: str | None = Field(default=None, max_length=80)
-        turn_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
     @application.get("/", include_in_schema=False)
     async def serve_ui():
@@ -211,6 +221,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         dependencies=[Depends(require_auth), Depends(check_rate_limit)],
     )
     async def synthesize_stream(payload: SynthesizePayload) -> StreamingResponse:
+        if payload.turn_id and orch.is_turn_active(payload.turn_id):
+            raise HTTPException(status_code=409, detail=f"Turn '{payload.turn_id}' is already active.")
         req = TurnRequest(
             text=payload.text,
             mode=payload.mode,
@@ -257,12 +269,18 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 status_code=413,
                 detail=f"Audio upload exceeds {cfg.max_upload_bytes} bytes limit.",
             )
-        res = await orch.client.transcribe(
-            raw,
-            filename=file.filename or "audio.wav",
-            language_code=language_code,
-            mode="codemix",
-        )
+        try:
+            res = await orch.client.transcribe(
+                raw,
+                filename=file.filename or "audio.wav",
+                language_code=language_code,
+                mode="codemix",
+            )
+        except Exception as exc:
+            status = getattr(exc, "status_code", None)
+            if status in (400, 401, 403, 413, 422, 429):
+                raise HTTPException(status_code=status, detail=str(exc)) from exc
+            raise HTTPException(status_code=502, detail=f"Upstream STT error: {exc}") from exc
         return {
             "transcript": res.transcript,
             "language_code": res.language_code,

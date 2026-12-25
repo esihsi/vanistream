@@ -61,7 +61,8 @@ class AudioCache:
         self.evictions = 0
 
     def _path_for(self, key: str, codec: str) -> Path:
-        return self.cache_dir / f"{key}.{codec}"
+        safe_codec = "".join(ch for ch in codec.lower() if ch.isalnum()) or "bin"
+        return self.cache_dir / f"{key}.{safe_codec}"
 
     def _cache_files(self) -> list[Path]:
         return [
@@ -102,19 +103,29 @@ class AudioCache:
     def get(self, spec: CacheKeySpec) -> bytes | None:
         path = self._path_for(spec.digest(), spec.codec)
         if path.exists():
+            data = path.read_bytes()
+            if not data or (data.startswith(b"RIFF") and len(data) <= 44):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                self.misses += 1
+                return None
             self.hits += 1
             try:
                 path.touch()
             except OSError:
                 pass
-            return path.read_bytes()
+            return data
         self.misses += 1
         return None
 
     def put(self, spec: CacheKeySpec, audio_bytes: bytes) -> str:
+        if not audio_bytes or (audio_bytes.startswith(b"RIFF") and len(audio_bytes) <= 44):
+            return ""
         key = spec.digest()
         path = self._path_for(key, spec.codec)
-        tmp = path.with_suffix(f".{spec.codec}.tmp")
+        tmp = path.with_suffix(f"{path.suffix}.tmp")
         tmp.write_bytes(audio_bytes)
         tmp.replace(path)
         self._evict_if_needed()

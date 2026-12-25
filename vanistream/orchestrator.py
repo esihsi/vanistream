@@ -97,6 +97,10 @@ class VaniStreamOrchestrator:
             await asyncio.gather(*pending, return_exceptions=True)
         await self.client.aclose()
 
+    def is_turn_active(self, turn_id: str) -> bool:
+        task = self._active_turns.get(turn_id)
+        return task is not None and not task.done()
+
     def cancel_turn(self, turn_id: str) -> int:
         """Barge-in: cancel the whole turn, at any stage (routing, LLM or synthesis)."""
         task = self._active_turns.get(turn_id)

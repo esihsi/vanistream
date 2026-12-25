@@ -68,6 +68,7 @@ class Settings:
     telemetry_max_memory: int = 2000
     redact_pii_telemetry: bool = False
     cors_origins: str = ""
+    trust_proxy: bool = False
 
     # Persistence
     cache_dir: Path = Path(".vanistream_cache")
@@ -94,6 +95,7 @@ class Settings:
         dict_id = _env_str("VANISTREAM_DICT_ID", "") or None
         api_token = _env_str("VANISTREAM_API_TOKEN", "") or None
         redact_raw = _env_str("VANISTREAM_REDACT_PII_TELEMETRY", "false").lower()
+        trust_proxy_raw = _env_str("VANISTREAM_TRUST_PROXY", "false").lower()
         return cls(
             sarvam_api_key=_env_str("SARVAM_API_KEY", ""),
             api_base_url=_env_str("SARVAM_API_BASE_URL", "https://api.sarvam.ai").rstrip("/"),
@@ -126,6 +128,7 @@ class Settings:
             telemetry_max_memory=max(50, _env_int("VANISTREAM_TELEMETRY_MAX_MEMORY", 2000)),
             redact_pii_telemetry=redact_raw in ("1", "true", "yes", "on"),
             cors_origins=_env_str("VANISTREAM_CORS_ORIGINS", ""),
+            trust_proxy=trust_proxy_raw in ("1", "true", "yes", "on"),
             cache_dir=Path(_env_str("VANISTREAM_CACHE_DIR", ".vanistream_cache")),
             telemetry_file=Path(
                 _env_str("VANISTREAM_TELEMETRY_FILE", ".vanistream_cache/telemetry.jsonl")
