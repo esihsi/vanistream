@@ -22,7 +22,14 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   - `4.5s–6.5s` (Pro `<whisper>`): **`-22.5` to `-28.3 dBFS`**
   - `11.0s–12.0s` (Pro `<angry>`): **over-boosted to `-14.7` → `-12.8 dBFS` RMS** (`peak=-0.5 dBFS`, held below `0.0 dBFS` only by VaniStream's `0.95` soft limiter) — a **~10–15 dB** perceptual jump because quiet whisper dragged down the clip's average RMS.
 - **Suggestion:** Add a `-1.0 dBTP` true-peak limiter prior to WAV encoding and emit a clipping / high-crest-factor warning in `x-tts-warnings`.
-- **VaniStream workaround:** Split emotions into separate beats (`split_emotion_beats()`), apply tag-aware target dBFS (`EMOTION_TARGET_DBFS`) instead of whole-clip RMS matching, add `tanh` soft peak limiting, and run a gentle browser `DynamicsCompressorNode` (`threshold=-18 dB`, `ratio=3:1`).
+- **VaniStream workaround:** Split emotions into separate beats (`split_emotion_beats()`), apply tag-aware target dBFS (`EMOTION_TARGET_DBFS`) instead of whole-clip RMS matching, run windowed downward compression (`level_wav_dynamics()`), and enforce `-1.0 dBTP` soft peak limiting + browser `DynamicsCompressorNode`.
+- **Verified before/after on `pro_s2_stream.wav` → `pro_s2_fixed.wav`:**
+  - `<whisper>` (`0.0s–5.0s`) & pauses (`5.0s`, `6.0s`): **0.0 dB change** (untouched, natural silence)
+  - `6.5s`: RMS `-19.8 → -21.7 dBFS` | peak `-2.8 → -4.7 dBFS`
+  - `7.0s`: RMS `-18.1 → -19.6 dBFS` | peak `-0.7 → -2.2 dBFS`
+  - `7.5s`: RMS `-16.2 → -18.9 dBFS` (**`-2.7 dB`**) | peak **`0.0 → -3.2 dBFS`** (hard clipping eliminated)
+  - `8.0s`: RMS `-17.9 → -19.1 dBFS` | peak `-3.0 → -6.5 dBFS`
+  - Overall drift: `+1.3 dB` → **`+0.5 dB`** (`-26.0` vs `-25.5 dBFS`)
 
 ---
 
