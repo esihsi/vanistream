@@ -70,6 +70,17 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
 
 ---
 
+## Finding 6 — Nested `<whisper><fear>` emits `x-tts-warnings` and silently drops `<whisper>`
+- **Model / Lang:** `bulbul:v4-pro`, `hi-IN`
+- **Input:** `<whisper><fear>कोई देख रहा है।</fear></whisper>`
+- **Reproducible `request_id`:** `20261225_278e326b-4614-4eef-aa53-146863337f0c`
+- **Measured output:** `dur=1.92s`, `rms=-20.16 dBFS`, `7.81 ch/s`
+- **Captured `x-tts-warnings`:** `conflicting tags '<whisper> <fear>' resolved to '<fear>'`
+- **Takeaway:** `bulbul:v4-pro` enforces a single active emotion tag per span and drops the outer tag (`<whisper>`). Notice how clean the warning header is — great DX!
+- **Suggestion:** Document which tag combinations conflict vs. compose (e.g., can `<whisper>` act as a *delivery mode* layered on top of `<fear>` / `<angry>`? A whispered fearful line is super common in thrillers/storytelling!). Also consider matching the API docs to list the precedence rule (innermost/last wins).
+
+---
+
 ## Positive Signals
 - `POST /text-to-speech/stream` is enabled and fast on `bulbul:v4-pro` (`809–814 ms` total for `~8.6s` audio ≈ `10.6×` real-time on warm sockets).
 - `sarvam-prism` routed Devanagari + inline tags accurately (`pro_prob=0.9579`, `emotion=whisper`, `acting_score=3.434`) in `103.5 ms` warm (`175.7 ms` cold).
