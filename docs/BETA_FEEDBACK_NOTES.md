@@ -114,6 +114,20 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
 
 ---
 
+## Finding 9 — Cross-closed 4-emotion nesting collapses to `9.59s` for 4 words (`1.98 ch/s`) with **no** `x-tts-warnings`
+- **Model / Lang:** `bulbul:v4-pro`, `hi-IN`
+- **Reproducible `request_id`:** `20261225_0b4145e6-acec-4203-8519-b187071fb7ed`
+- **Input:** `<whisper>अचानक <fear>कोई <shout>चीखता हुआ <sad>[SIGH]</whisper> </sad></shout></fear>`
+- **Measured output:** `dur=9.59s`, `rms=-20.81 dBFS`, **`1.98 ch/s`** (~6–8× slower than normal Hindi speech for 4 words / 19 chars!)
+- **Captured `x-tts-warnings`:** **None (`[]`)** — despite **4 conflicting emotions** (`<whisper>`, `<fear>`, `<shout>`, `<sad>`) and cross-closed tags (`</whisper> </sad></shout></fear>`).
+- **VaniStream detection:** Caught automatically by DSP invariant **`too_slow_possible_babble_or_silence`**.
+- **Pattern across Findings 6 → 9 (for Sarvam model/API team):**
+  - Cleanly nested 2-tag pairs (`<whisper><fear>…</fear></whisper>`, Finding 6) and repeated tags (Finding 7) emit clean `x-tts-warnings`.
+  - **Cross-closed / interleaved 3–4 emotion tags** (Finding 8: `11.03s`, `4.26 ch/s`; Finding 9: `9.59s`, `1.98 ch/s`) bypass warning checks and appear to **destabilize end-of-sequence stopping / cadence** severely.
+- **Suggestion:** Validate tag nesting with a proper stack parser before synthesis (reject or flatten to 1 dominant emotion + emit warning), and add a server-side duration-to-character guard so stalled generations retry or warn automatically.
+
+---
+
 ## Positive Signals
 - `POST /text-to-speech/stream` is enabled and fast on `bulbul:v4-pro` (`809–814 ms` total for `~8.6s` audio ≈ `10.6×` real-time on warm sockets).
 - `sarvam-prism` routed Devanagari + inline tags accurately (`pro_prob=0.9579`, `emotion=whisper`, `acting_score=3.434`) in `103.5 ms` warm (`175.7 ms` cold).
