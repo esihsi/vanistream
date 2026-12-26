@@ -213,5 +213,25 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   1. Hardcoding example numbers in the NoBroker system prompt caused `sarvam-105b` to repeat `"Koramangala 2BHK... ₹1.5 lakh... ₹35,000"` in unrelated turns (3–8) — fixed in `scripts/nobroker_conversation.py`.
   2. Exact-token `saaras:v4` recall dipped (`0.22–0.35`) on digit/English-heavy lines purely because `saaras:v4` transcribed digits/English phonetically in Devanagari (`₹35,000` → `पैंतीस हज़ार रुपये`).
 
+---
+
+## Finding 11 (Needs Ear Check) — `[SIGH]` right after `<whisper>` jumped RMS by **`+10.5 dB`** (`-28.8 → -18.3 dB`, `20261226_074125`)
+- **Context:** 4-turn live hybrid NoBroker run (`scripts/nobroker_conversation.py --mode quick`, `aparna_hi_customer`, `hi-IN`).
+- **Routing (`mode=hybrid`):** **4 / 4 (100%)** — rescued all 3 emotional support turns where raw `noul` returned `flash`:
+  - Turn 1 `calm_transactional` (`20261226_ff1970c6-3a1f-4f3d-a241-4f1b66208756`): `flash` (`noul=0.057`, `neutral`, `score=0.54`, `152.8 ms`)
+  - Turn 2 `happy_excited` (`20261226_63842117-ba81-4d26-97da-dade7f6dc544`): **`pro`** (`noul=0.534`, `happy`, `score=2.35`, `76.7 ms`)
+  - Turn 3 `whisper_secretive` (`20261226_6f381ead-f094-4efa-b3ec-43f1065580eb`): **`pro`** (`noul=0.222`, `whisper`, `score=1.28`, `95.8 ms`)
+  - Turn 4 `angry_escalated` (`20261226_b839d481-38c5-4bcf-ace1-af11001e7294`): **`pro`** (`noul=0.212`, `angry`, `score=2.75`, `149.4 ms`)
+- **Exact whisper split comparison (Turn 3, `bulbul:v4-pro`, `warn=[]`):**
+  - 105B raw `beat2`: `<whisper>मैं समझ रही हूँ कि आप broker के बिना जल्दी flat ढूँढ रही हैं। [SIGH] ऐसे unlisted options के लिए मुझे team से पूछना पड़ेगा।</whisper>`
+  - `pro_beat_1` (`20261226_47a35877-14ca-497e-97d8-a3385b2362e3`): `dur=5.04s`, **`rms=-28.8 dB`**, `peak=-8.1 dB`, `pcm_ttfa=142.7 ms` (true whisper)
+  - `pro_beat_2` (`20261226_9ff88937-c70e-4f71-b894-6ca41bd4baab`, reopened as `<whisper>[SIGH] ...`): `dur=5.52s`, **`rms=-18.3 dB`**, `peak=-1.8 dB`, `pcm_ttfa=135.3 ms` (**`+10.5 dB` jump — sounds like neutral speech level!**)
+- **Hypothesis:** Either `[SIGH]` resets `<whisper>` prosody conditioning on `bulbul:v4-pro`, or `<whisper>` must wrap speech without leading `[SIGH]`. Confirm by ear on `outputs/nobroker_conv/20261226_074125/audio/aparna_hi_customer/turn_04_whisper_secretive_pro_beat_2.wav` and test moving `[SIGH]` outside `<whisper>`.
+- **Other measurements from `20261226_074125`:**
+  - **0 / 11 hard clips** (`warn=[]` on all 11), but **2 near-0 dBFS peaks** confirming `-1.0 dBTP` limiting value: `happy_excited` Pro (`20261226_0f137236-a5d4-4ae7-b365-40de73fec260`, `peak=-0.1 dB`) and `angry_escalated` Pro beat 2 (`20261226_ff9f8e8c-2ed3-4dab-bc91-a6f1971753d1`, `peak=-0.3 dB`).
+  - **Cold Flash outlier:** Turn 1 `flash_opener` (`20261226_7d4e43e3-9575-4693-84e3-3cfad2a25fe9`) hit `pcm_ttfa=762.8 ms` vs warm `142.6–188.6 ms`; Pro beats hit `135.3–229.2 ms`.
+  - **Prompt fix confirmed:** **0** unrelated Koramangala/amount repetitions across Turns 3 & 4, **0 / 4 gender slips** (minor LLM note: Turn 3 also assumed the *user* is female — `"ढूँढ रही हैं"`).
+
+
 
 
