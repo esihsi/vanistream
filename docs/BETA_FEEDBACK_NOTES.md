@@ -232,6 +232,32 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   - **Cold Flash outlier:** Turn 1 `flash_opener` (`20261226_7d4e43e3-9575-4693-84e3-3cfad2a25fe9`) hit `pcm_ttfa=762.8 ms` vs warm `142.6–188.6 ms`; Pro beats hit `135.3–229.2 ms`.
   - **Prompt fix confirmed:** **0** unrelated Koramangala/amount repetitions across Turns 3 & 4, **0 / 4 gender slips** (minor LLM note: Turn 3 also assumed the *user* is female — `"ढूँढ रही हैं"`).
 
+---
+
+## Aggregate UI Beta Field Report (`2026-12-26 07:51:05 UTC`, 69 turns)
+- **Total turns logged:** **69** (`vanistream`: `61`, `raw_pro`: `4`)
+- **VaniStream perceived TTFA p50 / p95:** `592.4 ms` / `953.5 ms` *(end-to-end incl. Prism + 105B + Flash)*
+- **Raw Pro TTFA p50 / p95:** `733.8 ms` / `789.3 ms` *(VaniStream saved `141.4 ms` at p50; p95 reflects Prism/105B tail latency)*
+- **Pro backend TTFA p50 / p95:** `246.6 ms` / `311.0 ms`
+- **Counts:** **10** `x-tts-warnings` | **12** acoustic anomalies | **0** degraded fallbacks | **1** barge-in cancel
+- **Additional verified `bulbul:v4-pro` tag-precedence confirmation (3rd case):**
+  - Turn `b3672ca086` (`20261225_5146ec50-b03b-4b76-b7f1-5aa5544ed57d`, `20261225_0340dc2f-e4b6-453f-a1b1-ee8e2b2cf045`, `20261225_a277f5fa-2e4a-4449-afb5-d3a9f9e19feb`, `20261225_71bfe40b-b2a5-4e49-bcc2-15c2a3e2c684`): `conflicting tags '<whisper> <fear> <shout>' resolved to '<shout>'`.
+- **Additional silent `peak_clipping` (`warn=[]`) turns across Flash (`transport=skipped`), VaniStream Pro, and Raw Pro:**
+  - Plain Flash-only (`transport=skipped`, zero tags):
+    - `e1a048bd10`: `20261225_42013672-3bd9-49b6-ad99-ad7d00bac0d7`, `20261225_4ddb6985-d57b-4a98-8ee7-21766a1922d2`
+    - `304ff452cf`: `20261225_21783cd0-63ac-4a1d-a3b4-38c5922b277c`, `20261225_4df8fa4b-8107-4e7c-b5a2-2b6506f2f79a`
+    - `eff54b32af`: `20261225_9364b3bf-b205-43f8-a363-b33a8349d1b2`, `20261225_c1ad59c2-64e0-4436-a223-f6717a28fca3`
+  - VaniStream Pro (`stream`):
+    - `294ba7d9b7` (`happy`): `20261225_4a055317-5d3b-4325-928f-5f46025a0118`, `20261225_4c6aa252-e9c8-4225-b5d3-106c2f8e3867`, `20261225_e1c5686e-f6eb-4c55-9121-b95ce70e93b5`
+    - `902510302a` (`whisper, fear, shout, angry`): `20261225_8bc69977-d525-4f76-93f7-13a2339f77b5`, `20261225_ab48a596-a644-47e6-9303-e924e1fa3cb1`, `20261225_01cd2c4b-9eca-4d26-9e15-8e4cfa9b97af`
+    - `ad8b315312` (`happy, whisper, LAUGH`, **2×** `peak_clipping`): `20261225_c0ae10cd-dd75-455a-806d-e1f8f2e3acf2`, `20261225_a0249864-d16e-4277-a65b-c99cb3e73acf`, `20261225_fc557863-f738-4c7d-8d7b-563a7b1cafd0`
+    - `415912fbba` (`happy, whisper`): `20261225_ea73c848-025d-4f10-a575-ae3df6cb5864`, `20261225_73001664-6382-48ec-8656-c84b43befeb4`
+  - Raw Pro (`stream`):
+    - `e569d3232f` (`happy`): `20261225_0677587d-9db0-4faa-9fe2-2d7b7478f173`
+    - `2c33b0e8bf` (`happy, shout`): `20261225_f9817049-24ea-4696-a116-b8e2cd0a4b6a`
+- **Other flagged turns captured in UI log:** `5f6690cdd1`, `8080b8dd90` (incl. `'</whisper>' was repeated 3 times; merged into one` + `too_slow_possible_babble_or_silence`), `509ae2cc06`, `c7c567387e` (`too_slow_possible_babble_or_silence`).
+
+
 
 
 
