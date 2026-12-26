@@ -24,6 +24,24 @@ def test_gender_agreement_catches_first_person_slips_without_third_person_false_
     assert nb.check_gender_agreement("मैं समझ रही हूँ, owner फोन नहीं उठा रहा है।", "female") == []
 
 
+def test_resolve_route_rescues_finding_10_support_moods():
+    # Exact live scores from Finding 10 (20261226_073718)
+    assert nb.resolve_route(
+        route_mode="noul", pro_prob=0.209, emotion="angry", acting_score=2.75, threshold=0.55, expected_route="pro"
+    ) == "flash"
+    assert nb.resolve_route(
+        route_mode="hybrid", pro_prob=0.209, emotion="angry", acting_score=2.75, threshold=0.55, expected_route="pro"
+    ) == "pro"
+    assert nb.resolve_route(
+        route_mode="hybrid", pro_prob=0.158, emotion="whisper", acting_score=1.28, threshold=0.55, expected_route="pro"
+    ) == "pro"
+    # Neutral transactional turns stay on Flash in hybrid mode
+    assert nb.resolve_route(
+        route_mode="hybrid", pro_prob=0.057, emotion="neutral", acting_score=0.54, threshold=0.55, expected_route="flash"
+    ) == "flash"
+
+
+
 async def test_nobroker_conversation_dry_run_writes_all_logs_and_audio():
     settings = Settings(sarvam_api_key="")
     client = MockSarvamClient(settings)

@@ -181,4 +181,37 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
     - Sanitized `20261225_8773dc14-377b-4dca-887e-d3a5469519b7`: **`3.20s / 5.94 ch/s`** (`w=0`, **3.15× faster**)
 - **5/5 Suite E runtime checks passed** (`vanistream_perceived_ttfa_ms=328.4` vs `raw_pro=343.3`, `cache_hit=77.1 ms`, `barge_in_cancel` `leaked_active_turns=0`).
 
+---
+
+## Finding 10 — `sarvam-prism`: 100% mood accuracy (`choice` + `score`) vs `0/5` escalation via binary `noul` (`20261226_073718`)
+- **Scenario:** 8-turn live NoBroker support conversation (`scripts/nobroker_conversation.py`, `aparna_hi_customer`, `hi-IN`, all 4 products live).
+- **Measurements across all 8 turns:**
+  - Turn 1 `calm_transactional` (`20261226_afba95e3-cbfa-4d8b-a9b2-fc1184dcfdc5`): `emotion=neutral`, `score=0.54`, `noul=0.057`, **`latency=4117.7 ms` (cold!)**
+  - Turn 2 `neutral_jargon` (`20261226_d4da6e75-63fa-4551-a2c4-f063468f09e8`): `emotion=neutral`, `score=0.22`, `noul=0.044`, `latency=81.2 ms`
+  - Turn 3 `happy_excited` (`20261226_26524aed-2469-4f3a-81d4-6da2d705e4e1`): `emotion=happy`, `score=2.35`, **`noul=0.534`** (missed `0.55` threshold by `0.016`), `latency=82.7 ms`
+  - Turn 4 `whisper_secretive` (`20261226_b64f3fb3-f5a2-4444-95cb-e13b40eeadd2`): `emotion=whisper`, `score=1.28`, **`noul=0.158`**, `latency=79.7 ms`
+  - Turn 5 `sad_disappointed` (`20261226_b94a27d9-24bc-4aee-8965-cbe2a59cad1b`): `emotion=sad`, `score=2.33`, **`noul=0.412`**, `latency=97.0 ms`
+  - Turn 6 `angry_escalated` (`20261226_3b92ba50-6d70-4be5-99de-f89d588abadd`): `emotion=angry`, `score=2.75`, **`noul=0.209`**, `latency=96.7 ms`
+  - Turn 7 `fear_urgent` (`20261226_eaa2c314-3874-4db2-b3e6-14cf54bf13f6`): `emotion=fear`, `score=2.64`, **`noul=0.207`**, `latency=82.3 ms`
+  - Turn 8 `calm_resolution` (`20261226_a220ff31-272e-4cee-b5a5-70754dc3113e`): `emotion=neutral`, `score=0.88`, `noul=0.060`, `latency=70.9 ms`
+- **Takeaways:**
+  1. `choice` got **8/8 (100%)** moods right and `score` cleanly separated neutral (`0.22–0.88`) from emotional (`1.28–2.75`) in **`70.9–97.0 ms` warm**.
+  2. Binary `noul` stayed under `0.55` on all 5 emotional customer-support turns (zero turns escalated to `bulbul:v4-pro`!) — likely because support phrasing reads as "assistant" rather than "dramatic acting."
+  3. **Cold vs warm Prism latency:** `4117.7 ms` cold on Turn 1 vs `70.9–97.0 ms` warm (**~50× gap** — worth warming Prism on app startup!).
+- **Suggestion:** Document using `choice` + `score` calibration (or explicit domain-specific `noul` criteria) for voice-agent emotion routing, and note the cold-start latency spike.
+
+---
+
+## NoBroker Live Conversation — Additional Verified Signals (`20261226_073718`, `bulbul:v4-flash` + `105B` + `saaras:v4`)
+- **Silent `0.0 dBFS` clip confirmed on `bulbul:v4-flash` plain jargon text:** `20261226_3d05faf5-7aa5-4830-a00a-085de23d3454` (`flash_beat_3`: `"KYC और NOC के लिए तैयार रहना।"`): `dur=2.56s`, `rms=-17.2 dB`, **`peak=0.0 dB`, `clip=1`, `warn=[]`**. Suggests silent `0.0 dBFS` clipping originates in a shared Flash+Pro post-vocoder/quantization stage.
+- **Number/unit TN quirk:** `1150 sq.ft` (`20261226_43c18237-0baf-4109-b0bc-f84ba0abf853`) was read digit-by-digit as `"एक एक पाँच शून्य एस क्यू एफ टी"` instead of `"ग्यारह सौ पचास square feet"`.
+- **Strong Hinglish / Indian real-estate pronunciation wins (verified by `saaras:v4` verbatim, 0 tag leaks across 27 clips):**
+  - `Koramangala` → `कोरमंगला`, `Indiranagar` → `इंदिरा नगर`, `2BHK` → `टू बी एच के`, `₹35,000` → `पैंतीस हज़ार रुपये`, `₹1.5 lakh` → `एक दशमलव पाँच लाख रुपये`, `₹45,000` → `पैंतालीस हज़ार रुपये`, `₹1,250` → `एक हज़ार दो सौ पचास रुपये`, `5/1` → `पाँच जनवरी`, `KYC` → `केवाईसी`, `UPI` → `यू पी आई`, `EMI` → `ई एम आई`, `NOC` → `एन ओ सी`.
+- **Flash streaming consistency (27 clips):** `pcm_ttfa` **`143.4–177.3 ms`**, `jitter95` **`62.9–270.4 ms`** (reinforces `250–350 ms` client jitter buffer sizing).
+- **Finding 5 gender rule confirmed fixed live:** **0 / 8 gender slips** on `aparna_hi_customer` across all 8 `sarvam-105b-conversations` turns (`बता रही हूँ`, `सुन रही हूँ`, `रखूँगी`, `कर लूँगी`, `कोशिश करती हूँ`, `कर देती हूँ`, `दिलाती हूँ`).
+- **Prompt/STT evaluation caveats discovered:**
+  1. Hardcoding example numbers in the NoBroker system prompt caused `sarvam-105b` to repeat `"Koramangala 2BHK... ₹1.5 lakh... ₹35,000"` in unrelated turns (3–8) — fixed in `scripts/nobroker_conversation.py`.
+  2. Exact-token `saaras:v4` recall dipped (`0.22–0.35`) on digit/English-heavy lines purely because `saaras:v4` transcribed digits/English phonetically in Devanagari (`₹35,000` → `पैंतीस हज़ार रुपये`).
+
+
 

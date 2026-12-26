@@ -296,7 +296,8 @@ def build_nobroker_system_prompt(
         f"{gender_rule}"
         f"Respond in natural Hinglish / code-mixed style matching language_code='{language_code}' "
         "(keep Hindi words in Devanagari, keep acronyms like 2BHK, KYC, UPI, EMI, NOC and rent numbers accurate). "
-        "Use prior conversation turns for continuity (remember rent ₹35,000, deposit ₹1.5 lakh / ₹45,000, Koramangala/Indiranagar). "
+        "Address ONLY the user's current message; refer back to prior turns only when directly relevant, "
+        "and do NOT repeat previously confirmed visits or amounts unless the user asks for a summary. "
         "Return STRICT JSON with exactly two string keys: 'opener' and 'beat2'. "
         "'opener' MUST be a full natural setup sentence (8-16 words, NO tags) giving audio runway. "
         f"Target mood: {target_emotion}. {tag_rule}"
@@ -398,6 +399,33 @@ def append_silence_wav(wav_bytes: bytes, pause_ms: int = 350) -> bytes:
     return array_to_wav_bytes(np.concatenate([samples, pad]), sr)
 
 
+def resolve_route(
+    *,
+    route_mode: str,
+    pro_prob: float,
+    emotion: str,
+    acting_score: float,
+    threshold: float,
+    expected_route: str,
+) -> str:
+    """Resolve Flash vs Pro route.
+
+    Finding 10 showed sarvam-prism's `choice` + `score` hit 8/8 customer-support moods
+    while binary `noul` stayed under 0.55 on all 5 emotional turns. `hybrid` mode uses
+    both signals so emotional support turns actually escalate to bulbul:v4-pro.
+    """
+    if route_mode == "noul":
+        return "pro" if pro_prob >= threshold else "flash"
+    if route_mode == "force_pro":
+        return "pro" if expected_route == "pro" else "flash"
+    # Default: hybrid
+    if pro_prob >= threshold:
+        return "pro"
+    if emotion != "neutral" and acting_score >= 1.2:
+        return "pro"
+    return "flash"
+
+
 async def run_conversation(
     client: SarvamClient | MockSarvamClient,
     settings: Settings,
@@ -411,6 +439,7 @@ async def run_conversation(
     verify_stt: bool,
     save_audio: bool,
     logger: RunLogger,
+    route_mode: str = "hybrid",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     gender = infer_speaker_gender(speaker, settings.speaker_gender)
     audio_dir = (logger.run_dir / "audio" / speaker) if save_audio else None
@@ -449,6 +478,7 @@ async def run_conversation(
 
         # 1. Sarvam Prism routing decision
         prism_route = spec.expected_route
+        noul_route = spec.expected_route
         prism_emotion = spec.expected_emotion
         prism_prob = 0.0
         prism_score = 0.0
@@ -457,23 +487,34 @@ async def run_conversation(
         try:
             prism = await client.decide_routing(spec.user_text)
             prism_req_id = getattr(client, "last_prism_request_id", None)
-            prism_route = "pro" if prism.route_to_pro_prob >= settings.prism_pro_threshold else "flash"
             prism_emotion = prism.emotion
             prism_prob = prism.route_to_pro_prob
             prism_score = prism.acting_score
             prism_ms = prism.latency_ms
+            noul_route = "pro" if prism_prob >= settings.prism_pro_threshold else "flash"
+            prism_route = resolve_route(
+                route_mode=route_mode,
+                pro_prob=prism_prob,
+                emotion=prism_emotion,
+                acting_score=prism_score,
+                threshold=settings.prism_pro_threshold,
+                expected_route=spec.expected_route,
+            )
             logger.event({
                 "turn_index": spec.turn_index, "mood_id": spec.mood_id, "stage": "prism",
                 "request_id": prism_req_id, "latency_ms": prism_ms,
-                "pro_prob": prism_prob, "route": prism_route, "emotion": prism_emotion,
+                "pro_prob": prism_prob, "noul_route": noul_route, "route": prism_route,
+                "route_mode": route_mode, "emotion": prism_emotion,
                 "acting_score": prism_score, "probabilities": prism.emotion_probabilities,
             })
             logger.log(
-                f"  PRISM: route={prism_route} (prob={prism_prob:.3f}) emotion={prism_emotion} "
-                f"score={prism_score:.2f} latency={prism_ms:.1f}ms req={prism_req_id}"
+                f"  PRISM: route={prism_route} (mode={route_mode} noul={noul_route} prob={prism_prob:.3f}) "
+                f"emotion={prism_emotion} score={prism_score:.2f} latency={prism_ms:.1f}ms req={prism_req_id}"
             )
             if prism_route != spec.expected_route:
                 turn_rec["flags"].append(f"prism_route_mismatch:{prism_route}!=expected_{spec.expected_route}")
+            elif noul_route != prism_route:
+                turn_rec["flags"].append(f"noul_under_routed:{noul_route}->rescued_by_{route_mode}")
         except Exception as exc:
             turn_rec["flags"].append(f"prism_error:{exc}")
             logger.event({"turn_index": spec.turn_index, "stage": "prism", "error": str(exc)})
@@ -481,6 +522,8 @@ async def run_conversation(
 
         turn_rec["prism"] = {
             "route": prism_route,
+            "noul_route": noul_route,
+            "route_mode": route_mode,
             "pro_prob": prism_prob,
             "emotion": prism_emotion,
             "acting_score": prism_score,
@@ -919,6 +962,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mode", choices=("quick", "full"), default="full", help="quick=4 moods, full=8 moods")
     p.add_argument("--speakers", default=None, help="Comma-separated speaker personas (default: config pro_speaker)")
     p.add_argument("--language", default=None, help="Language code (default: config default_language)")
+    p.add_argument(
+        "--route-mode",
+        choices=("hybrid", "noul", "force_pro"),
+        default="hybrid",
+        help="hybrid uses Prism choice+score to rescue under-routed support moods; noul uses raw noul>=threshold; force_pro routes all emotional turns to Pro",
+    )
     p.add_argument("--scripted", action="store_true", help="Bypass 105B and use curated NoBroker agent lines")
     p.add_argument("--no-sanitize", action="store_true", help="Send raw 105B tags without flatten_conflicting_emotions")
     p.add_argument("--no-isolate", action="store_true", help="Keep stacked emotions in one Pro request")
@@ -963,6 +1012,7 @@ async def run_cli(args: argparse.Namespace) -> int:
                 verify_stt=args.verify_stt,
                 save_audio=not args.no_save_audio,
                 logger=logger,
+                route_mode=args.route_mode,
             )
             all_summaries.append(summ)
             all_turns.extend(t_recs)
@@ -971,6 +1021,7 @@ async def run_cli(args: argparse.Namespace) -> int:
             "timestamp_utc": ts,
             "backend": "mock" if dry_run else "live",
             "mode": args.mode,
+            "route_mode": args.route_mode,
             "scripted": args.scripted,
             "sanitize_tags": not args.no_sanitize,
             "isolate_emotions": not args.no_isolate,
