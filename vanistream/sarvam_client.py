@@ -187,6 +187,31 @@ def resolve_assistant_tone(user_emotion: str) -> str:
     return mapping.get(emo, "calm, natural, and helpful")
 
 
+def _parse_two_beat_json(content: str) -> tuple[str, str]:
+    """Extract (opener, beat2) from Sarvam 105B JSON content, stripping fences safely."""
+    cleaned = (content or "").strip()
+    if not cleaned:
+        return "", ""
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.I | re.S).strip()
+    try:
+        parsed = json.loads(cleaned)
+    except Exception:
+        match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+        if match:
+            try:
+                parsed = json.loads(match.group(0))
+            except Exception:
+                return cleaned, ""
+        else:
+            return cleaned, ""
+    if not isinstance(parsed, dict):
+        return str(parsed).strip(), ""
+    opener = str(parsed.get("opener") or "").strip()
+    beat2 = str(parsed.get("beat2") or "").strip()
+    return opener, beat2
+
+
 class SarvamClient:
     """Async HTTP client for Sarvam's 4 core APIs used by VaniStream."""
 
@@ -288,31 +313,33 @@ class SarvamClient:
         target_tone = resolve_assistant_tone(emo_key)
         if use_pro_tags and emo_key in ("angry", "fear"):
             tag_instruction = (
-                "Write 'beat2' (under 300 chars) in a calm, reassuring, empathetic tone. "
+                "Write 'beat2' (1-2 crisp sentences, under 300 chars) in a calm, reassuring, empathetic tone. "
                 "Do NOT use <angry> or <shout> toward the user; prefer plain calm text or gentle <sad>/[SIGH] empathy only if natural. "
                 "Wrap entire clauses/sentences when using a tag — never open a tag mid-phrase."
             )
         elif use_pro_tags:
             tag_instruction = (
-                "Write 'beat2' (under 360 chars) with subtle expressive acting using ONLY valid tags: "
+                "Write 'beat2' (1-2 crisp sentences, under 360 chars) with subtle expressive acting using ONLY valid tags: "
                 "<happy>, <sad>, <whisper>, [LAUGH], [SIGH] (avoid <angry> or <shout> toward the user). "
                 "Close emotion tags cleanly (e.g. </whisper>) and wrap full sentences — never open a tag mid-phrase. "
                 "Write Indian words/places in native script."
             )
         else:
-            tag_instruction = "Write 'beat2' (under 240 chars) in a natural, crisp tone with NO emotion tags."
+            tag_instruction = "Write 'beat2' (1-2 crisp sentences, under 240 chars) in a natural, conversational tone with NO emotion tags."
         gender_rule = _gender_prompt_rule(speaker_gender)
         system_prompt = system_prompt_override or (
             "You are VaniStream, a calm, helpful Indian voice assistant. "
             f"{gender_rule}"
-            f"Respond in natural code-mixed style matching language_code='{language_code}' "
-            "(keep Indic words in native script, e.g. Devanagari for Hindi). "
+            f"Respond in natural code-mixed style matching language_code='{language_code}' by default "
+            "(keep Indic words in native script, e.g. Devanagari for Hindi), UNLESS the user asks to reply in another "
+            "Indian language or dialect (e.g. Gujarati, Bhojpuri), in which case answer directly in that requested language/dialect using its native script. "
             "Use prior conversation turns naturally for continuity; never claim you lack memory of messages present in history, "
             "and never pretend to play external music/audio files or sit in a studio. "
             "NEVER act hostile, scolding, sarcastic, or threatening toward the user, even if they mention anger or sound upset. "
-            "Return STRICT JSON with exactly two string keys: 'opener' and 'beat2'. "
-            "'opener' MUST be a full natural setup sentence (8-16 words, NO tags) that takes ~3-4s to speak "
-            "so the second expressive audio chunk has runway to load. "
+            "Do NOT guess or fabricate exact historical calendar weekdays, live times, or astrological panchang/transit details if uncertain — state honestly that exact lookup needs a calendar/panchang tool. "
+            "Return STRICT non-empty JSON with two string keys: 'opener' and 'beat2'. "
+            "'opener' MUST be a fresh, natural sentence (8-16 words, NO tags, ~3-4s speech) that directly reacts to or engages the user's message — "
+            "NEVER start with repetitive boilerplate like 'जी बिल्कुल, मैं ... के बारे में विस्तार से बताती हूँ' and NEVER parrot back speech-to-text typos verbatim. "
             f"Target assistant tone: {target_tone}. {tag_instruction}"
         )
         messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
@@ -330,26 +357,28 @@ class SarvamClient:
             "max_tokens": 350,
             "response_format": {"type": "json_object"},
         }
-        t0 = time.perf_counter()
-        resp = await self._client.post("/v2/chat/completions", json=payload, timeout=25.0)
-        latency_ms = (time.perf_counter() - t0) * 1000.0
-        if resp.status_code >= 400:
-            raise SarvamAPIError(
-                f"Sarvam 105B failed ({resp.status_code}): {resp.text[:300]}",
-                status_code=resp.status_code,
-                request_id=_extract_request_id(resp.headers),
-            )
-        data = resp.json()
-        self.last_llm_request_id = _extract_request_id(resp.headers, data)
-        content = data["choices"][0]["message"]["content"]
-        try:
-            parsed = json.loads(content)
-            opener = str(parsed.get("opener", "")).strip()
-            beat2 = str(parsed.get("beat2", "")).strip()
-        except Exception:
-            opener = content.strip()
-            beat2 = ""
-        return opener, beat2, round(latency_ms, 1)
+        total_latency_ms = 0.0
+        opener = ""
+        beat2 = ""
+        for attempt in range(2):
+            req_payload = payload if attempt == 0 else {**payload, "temperature": 0.4}
+            t0 = time.perf_counter()
+            resp = await self._client.post("/v2/chat/completions", json=req_payload, timeout=25.0)
+            total_latency_ms += (time.perf_counter() - t0) * 1000.0
+            if resp.status_code >= 400:
+                raise SarvamAPIError(
+                    f"Sarvam 105B failed ({resp.status_code}): {resp.text[:300]}",
+                    status_code=resp.status_code,
+                    request_id=_extract_request_id(resp.headers),
+                )
+            data = resp.json()
+            self.last_llm_request_id = _extract_request_id(resp.headers, data)
+            choices = data.get("choices") or [{}]
+            content = str(choices[0].get("message", {}).get("content") or "").strip()
+            opener, beat2 = _parse_two_beat_json(content)
+            if opener or beat2:
+                break
+        return opener, beat2, round(total_latency_ms, 1)
 
     async def transcribe(
         self,

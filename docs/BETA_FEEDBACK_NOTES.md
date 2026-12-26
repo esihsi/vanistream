@@ -296,6 +296,40 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
 - **Stateless UI turns confused the user:** `server.py` / `orchestrator.py` didn't forward session history into `compose_two_beat_reply()`, causing `105B` to forget Neem Karoli Baba / Devraha Baba context and hallucinate playing audio tracks in a studio.
 - **Positive signals:** **0 gender slips** across all 22+ turns on `aparna_hi_customer`; `105B` held steady at **`190.7–360.0 ms`**; `saaras:v4` ran in **`270–802 ms`** handling Hindi/Hinglish spiritual & pop-culture terms (`अंताक्षरी`, `कैंची धाम`, `देवरहवा बाबा`, `BGMI`).
 
+---
+
+## Live 35-Turn Hindi / Bhojpuri / Gujarati Session (`2026-12-26 10:34–10:54 UTC`, `aparna_hi_customer`)
+
+- **Scale & reliability:** **35 turns** (**34/34 audio turns with `gaps=0ms`**), **33 live `saaras:v4` uploads (`0` errors)** — our **`28s` auto-stop guard saved 3 long utterances** cleanly before `saaras:v4`'s 30s limit (`20261226_01d6f450-5870-4d9c-a3df-4b4978dff88c`, `20261226_d3643b07-69bd-49a8-b8f7-bb136859d8d9`, `20261226_225e58a5-45cc-4972-8d18-f3a55e265b81`).
+- **End-to-end latencies (29 uncached non-empty turns):**
+  - **Perceived TTFA:** `551 ms` p50 / `676 ms` p95 (`474–761 ms`); cache hits dropped TTFA to `271–384 ms`
+  - **Saaras v4 STT (`33` calls):** `507 ms` p50 / `861 ms` p95 (`252–1177 ms`)
+  - **Sarvam Prism (`35` calls, warm):** `96.3 ms` p50 / `155.7 ms` p95 (`72.5–166.9 ms`)
+  - **Sarvam 105B (`35` calls):** `235.8 ms` p50 / `378.8 ms` p95 (`162.3–431.3 ms`)
+  - **Pro runway margin:** `+4405 ms` to `+6862 ms` across all Pro turns
+- **De-escalation & memory fixes verified live:** **0** hostile `<angry>`/`<shout>` responses when user discussed past anger (`bd50244534`, `7a31fce794`, `bc0948230b`), and `hist=0..12` resolved multi-turn follow-ups (`03f195aa00` → `6dfe98f8b2`, `6077a84b72` → `1e0271e209`).
+
+### Finding 16 — Transient empty `105B` JSON turn (`5822fa9247`), opener boilerplate lock-in, & `डॉ.` split
+- **Empty LLM turn (`5822fa9247`, `10:37:45 UTC`):** After `sarvam-prism` routed to `pro` (`noul=0.8132`, `score=1.709`, `109.1 ms`), `105B` returned in `162.3 ms` with empty `opener=""` and zero audio until the user clicked again (`de5910df3f`). Fixed in VaniStream via automatic retry on empty `105B` JSON + safe Flash apology fallback (`llm_empty_fallback`).
+- **In-context opener monotony:** Once conversation history contained `"जी बिल्कुल, मैं ... के बारे में विस्तार से बताती हूँ..."`, `105B` repeated that exact opener structure on **18 consecutive turns** (even causing unintended cached opener playback on `de5910df3f`/`f4ba75bd16` instead of reacting to the user's story, plus Hindi spelling typos `"बुलुल"` for `"बुलबुल"` on `6b9c59e890`/`de5910df3f`). Tightened prompt rules to forbid boilerplate openers.
+- **Honorific period split (`2f8da4d3b6`):** `SENTENCE_SPLIT_RE` broke mid-phrase after `"डॉ."` (`20261226_89727c1d-f9a0-455d-9a24-88f6ef0295e9` vs `20261226_ff6ffe16-1044-4350-bc13-d64666b74e7e`). Fixed via `NON_BREAKING_ABBRS` in `vanistream/compiler.py`.
+
+### Finding 17 — Confident calendar-weekday & astrology hallucination (`1965-05-11` = Wednesday ❌)
+- **Turns `6c13e1c5ec` & `ecc63d762b` (`10:52–10:53 UTC`):** Asked `"1965 11th May कौन सा दिन था और कैसा ग्रह गोचर था?"`, `sarvam-105b-conversations` twice stated confidently `"11 मई 1965 को बुधवार था"` (**Wednesday**) plus fabricated `"मिश्रित/सामान्य ग्रह गोचर"`. Actual day of week for `1965-05-11`: **Tuesday (`मंगलवार`)**. Added factual-humility guard in system prompt for calendar/panchang lookups.
+
+### Finding 18 — `5` more silent `0.0 dBFS` hard clips across BOTH `bulbul:v4-pro` (incl. untagged neutral!) and `bulbul:v4-flash` (`warn=[]`)
+- **`bulbul:v4-pro` `<happy>+[LAUGH]` (`4e1fa4a259`):** `20261226_1f519da3-c57c-4fed-83a4-3d60333c06de` (`dur=6.4s`, `rms=-18.35dB`, **`peak=0.0dB`, `clip=1`, `warn=[]`**)
+- **`bulbul:v4-pro` UNTAGGED neutral (`bd50244534`):** `20261226_7bb91dd2-7482-418b-87c9-908e5dbe6201` (`"वानी जी, आपसे बात करके मैं बहुत खुश हूँ।"`, `dur=2.48s`, `rms=-18.06dB`, **`peak=0.0dB`, `clip=2`, `warn=[]`**) — confirms even plain neutral Pro hits silent hard clipping.
+- **`bulbul:v4-flash` untagged (`3` new clips, `warn=[]`):**
+  - `c65cb2d499` (`20261226_81d5304b-c818-46b5-bb75-8d275987b6e8`): `dur=5.04s`, `rms=-16.9dB`, **`peak=0.0dB`, `clip=1`, `warn=[]`**
+  - `57c95d166b` (`20261226_d3d81d99-5e99-4b86-8d12-5f33c9e5d832`): `dur=5.84s`, `rms=-17.59dB`, **`peak=0.0dB`, `clip=1`, `warn=[]`**
+  - `ee1f25f311` (`20261226_6018f36d-5006-49d9-a919-5da209a2697e`): `dur=5.84s`, `rms=-18.35dB`, **`peak=0.0dB`, `clip=2`, `warn=[]`**
+- **Plus `6` near-`0 dBFS` peaks (`-0.1` to `-0.3 dB`) caught by `client_-1dBTP`:** `20261226_fcadd723-b102-4018-b34f-b51bac50d6a0` (`-0.1 dB`), `20261226_dbc805a9-a9cd-4219-b89e-5b3012f0fece` (`-0.2 dB`), `20261226_0bd97942-6f1d-4ca2-a157-5c8f2eda2963` (`-0.2 dB`), `20261226_cce2e548-f410-4390-838c-c036c5fa7e87` (`-0.3 dB`), `20261226_82b117ff-17f9-437a-a983-48c108228153` (`-0.3 dB`), `20261226_89727c1d-f9a0-455d-9a24-88f6ef0295e9` (`-0.3 dB`).
+
+### Finding 19 — Multilingual dialect & script-switching behavior (`saaras:v4`, `105B`, `bulbul:v4-flash/pro`)
+- **Gujarati inside `hi-IN` session:** Spoken Gujarati (`"તારું નામ શું છે"`, `fb1ed69f01`, `20261226_2ae065cd-35d4-475e-9837-82efaae68764`) was transcribed phonetically in Devanagari (`"तारो नाम सूचे"`), and `105B` replied in Hindi until prompted explicitly on `d7668b7ace` — whereupon `105B` wrote Gujarati script (`"મારું નામ વાણીસ્ટ્રીમ છે।"`) and `bulbul:v4-flash` (`20261226_81b89d98-dbb9-41be-9c16-b6571912f92e`, `language_code="hi-IN"`) synthesized it cleanly (`dur=2.24s`, `rms=-17.81dB`, `ch/s=11.16`, `clip=0`, `warn=[]`).
+- **Bhojpuri dialect quirks:** `saaras:v4` transcribed Bhojpuri `"हम तोहरा से"` as `"हम तरह से"` twice (`20261226_40368c18-ffff-4b6a-b916-c513cbe9b0cf`, `20261226_67965db9-85ae-4f83-827e-29588201cc11`), which `105B` echoed verbatim; Pro `<happy>` spoke short Bhojpuri `"<happy>हम खुश बानें।</happy>"` slowly at `6.02 ch/s` (`20261226_91800e73-ac7b-4528-a02d-7cda23700fb8`, `dur=2.16s`, `rms=-20.23dB`). Updated `sarvam_client.py` prompt to follow explicit dialect/language switches and avoid repeating ASR typos.
+
 
 
 

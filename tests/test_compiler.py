@@ -133,3 +133,15 @@ def test_flatten_conflicting_emotions_handles_findings_6_8_9():
     assert wc is None and fc == clean
 
 
+def test_split_sentences_preserves_abbreviations():
+    hindi = "भोजपुरी साहित्य बहुत समृद्ध है, इसमें पद्मश्री डॉ. भिखारी ठाकुर का योगदान अद्भुत है। आगे बढ़िए।"
+    assert split_sentences(hindi) == [
+        "भोजपुरी साहित्य बहुत समृद्ध है, इसमें पद्मश्री डॉ. भिखारी ठाकुर का योगदान अद्भुत है।",
+        "आगे बढ़िए।",
+    ]
+    english = "<happy>Dr. Rao met Ms. Iyer for Rs. 500.</happy> She said no. Let's celebrate!"
+    assert split_sentences(english) == [
+        "<happy>Dr. Rao met Ms. Iyer for Rs. 500.</happy>",
+        "She said no.",
+        "Let's celebrate!",
+    ]

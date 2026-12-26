@@ -306,6 +306,20 @@ class VaniStreamOrchestrator:
                     speaker_gender=speaker_gender,
                     history=req.history or None)
                 raw = f"{opener} {beat2}".strip()
+                if not raw:
+                    use_pro = False
+                    rec.prism_route = "flash"
+                    rec.degraded_reason = rec.degraded_reason or "llm_empty_fallback"
+                    raw = (
+                        "माफ़ कीजिए, मैं वह बात ठीक से समझ नहीं पाई। कृपया एक बार फिर कहिए।"
+                        if lang.lower().startswith("hi")
+                        else "Sorry, I missed that for a moment. Could you say that again?"
+                    )
+                    emit({
+                        "event": "warning",
+                        "stage": "llm",
+                        "message": "Sarvam 105B returned an empty reply; speaking safe Flash fallback.",
+                    })
 
             limit = cfg.max_pro_chunk_chars
             opener_chunk, beats = split_flash_and_pro_beats(raw, language_code=lang, max_pro_chars=limit)

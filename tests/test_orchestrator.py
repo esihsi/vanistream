@@ -247,4 +247,60 @@ async def test_deescalation_tone_and_multiturn_history_forwarding(tmp_path):
     assert all(m["role"] != "system" for m in msgs[1:])
 
 
+@pytest.mark.asyncio
+async def test_empty_105b_retry_and_orchestrator_fallback(tmp_path):
+    from vanistream.sarvam_client import SarvamClient
+
+    # 1. Transient empty JSON from 105B triggers automatic second attempt
+    calls = {"n": 0}
+
+    class _RetryHTTP:
+        async def post(self, _url, json=None, timeout=None):
+            calls["n"] += 1
+
+            class _Resp:
+                status_code = 200
+                headers = {}
+
+                def __init__(self, idx: int) -> None:
+                    self.idx = idx
+
+                def json(self):
+                    if self.idx == 1:
+                        return {"choices": [{"message": {"content": '{"opener": "", "beat2": ""}'}}]}
+                    return {"choices": [{"message": {"content": '{"opener": "मैं आपकी बात समझ रही हूँ।", "beat2": "आइए आगे बढ़ते हैं।"}'}}]}
+
+            return _Resp(calls["n"])
+
+        async def aclose(self):
+            return None
+
+    client = SarvamClient(Settings(sarvam_api_key="test-key"))
+    client._client = _RetryHTTP()
+    opener, beat2, _ = await client.compose_two_beat_reply(
+        user_text="नीम करोली बाबा जी की बात सुनो",
+        emotion="neutral",
+        language_code="hi-IN",
+        use_pro_tags=False,
+    )
+    assert calls["n"] == 2
+    assert opener == "मैं आपकी बात समझ रही हूँ।"
+    assert beat2 == "आइए आगे बढ़ते हैं।"
+
+    # 2. Persistent empty 105B reply never finishes silently — speaks safe Flash fallback
+    orch, mock_client = _make_orch(tmp_path)
+
+    async def _always_empty(**_kwargs):
+        return "", "", 162.0
+
+    mock_client.compose_two_beat_reply = _always_empty
+    events = [
+        e
+        async for e in orch.run_turn_events(TurnRequest(text="बाबा बद्रीधाम में थे।", mode="vanistream"))
+    ]
+    assert any(e.get("event") == "warning" and e.get("stage") == "llm" for e in events)
+    assert any(e.get("event") == "audio_segment" and e.get("segment") == "flash_opener" for e in events)
+    done = events[-1]
+    assert done["event"] == "turn_complete"
+    assert done["telemetry"]["degraded_reason"] == "llm_empty_fallback"
 

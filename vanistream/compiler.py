@@ -25,6 +25,13 @@ HIGH_VARIANCE_TAGS = frozenset({"CRY", "COUGH", "whisper", "lust"})
 TAG_PATTERN = re.compile(r"</?([a-zA-Z_]+)>|\[([A-Z_]+)\]")
 # Matches sentence-ending punctuation (including Indic danda ।) plus optional closing tag
 SENTENCE_SPLIT_RE = re.compile(r"([.!?।](?:</[a-zA-Z_]+>)?)\s+")
+NON_BREAKING_ABBRS = frozenset(
+    {
+        "डॉ", "प्रो", "पं", "स्व", "सं",
+        "dr", "mr", "mrs", "ms", "prof", "pt", "smt", "shri", "sri",
+        "jr", "sr", "rev", "hon", "rs", "sq", "vs", "eg", "ie", "st",
+    }
+)
 DATE_SLASH_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})\b")
 RUPEE_RE = re.compile(r"₹\s?(\d[\d,]*(?:\.\d+)?(?:\s?(?:lakh|crore|thousand|लाख|करोड़|हज़ार)(?!\w))?)")
 DATE_BEFORE_RE = re.compile(r"(?:\b(?:on|date|dated|by|till|until|from|before|after)|तारीख)\s*:?\s*$", re.I)
@@ -290,12 +297,29 @@ def strip_tags(text: str) -> str:
 
 
 def split_sentences(text: str) -> list[str]:
-    """Split text after Latin (. ! ?) or Indic danda (।), keeping punctuation and closing tags."""
+    """Split text after Latin (. ! ?) or Indic danda (।), skipping honorific/unit abbreviations."""
     stripped = text.strip()
     if not stripped:
         return []
-    marked = SENTENCE_SPLIT_RE.sub(r"\1\n", stripped)
-    parts = [p.strip() for p in marked.splitlines() if p.strip()]
+    parts: list[str] = []
+    start = 0
+    for m in SENTENCE_SPLIT_RE.finditer(stripped):
+        punct = m.group(1)
+        if punct.startswith("."):
+            prefix = stripped[: m.start()]
+            if not prefix.endswith("."):
+                tok_match = re.search(r"([^\s.]+)$", prefix)
+                token = tok_match.group(1) if tok_match else ""
+                token = re.sub(r"^(?:</?[a-zA-Z_]+>|[(\"'‘“\[])+", "", token)
+                if token in NON_BREAKING_ABBRS or token.lower() in NON_BREAKING_ABBRS:
+                    continue
+        piece = stripped[start : m.start() + len(punct)].strip()
+        if piece:
+            parts.append(piece)
+        start = m.end()
+    tail = stripped[start:].strip()
+    if tail:
+        parts.append(tail)
     return parts or [stripped]
 
 

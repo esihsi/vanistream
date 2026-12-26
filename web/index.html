@@ -820,9 +820,13 @@
               appendSegment(evt);
               const ac = evt.acoustic || {};
               const peakDb = ac.peak_amplitude > 0 ? (20 * Math.log10(Math.max(ac.peak_amplitude, 1e-6))).toFixed(1) : "—";
+              const transportTags = [
+                evt.transport,
+                ...(evt.cache_hit && evt.transport !== "cache" ? ["cache"] : []),
+                ...(evt.client_fixed ? ["client_-1dBTP"] : []),
+              ].join(",");
               appendLog(
-                `  TTS [${evt.segment}] model=${evt.model} (${evt.transport}` +
-                `${evt.cache_hit ? ",cache" : ""}${evt.client_fixed ? ",client_-1dBTP" : ""}) ` +
+                `  TTS [${evt.segment}] model=${evt.model} (${transportTags}) ` +
                 `ttfa=${Math.round(evt.ttfa_ms)}ms first_byte=${Math.round(evt.first_byte_ms || evt.ttfa_ms)}ms total=${Math.round(evt.total_ms || 0)}ms ` +
                 `dur=${ac.duration_sec ?? "—"}s rms=${ac.rms_dbfs ?? "—"}dB peak=${peakDb}dB clip=${ac.clipped_samples ?? 0} ` +
                 `ch/s=${ac.chars_per_sec ?? "—"} chunks=${evt.chunk_count ?? 1}` +
@@ -856,7 +860,8 @@
               $("statusLine").textContent = `Error: ${evt.message}`;
               appendLog(`  ERROR: ${evt.message}`);
             } else if (evt.event === "turn_complete") {
-              if (!useDirect && pendingReply && !turnFailedOrCancelled) {
+              const isEmptyFallback = evt.telemetry?.degraded_reason === "llm_empty_fallback";
+              if (!useDirect && pendingReply && !turnFailedOrCancelled && !isEmptyFallback) {
                 chatHistory.push({ role: "user", content: text.slice(0, 600) });
                 chatHistory.push({ role: "assistant", content: pendingReply });
                 if (chatHistory.length > MAX_HISTORY_MESSAGES) {
