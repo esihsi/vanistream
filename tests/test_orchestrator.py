@@ -170,3 +170,81 @@ async def test_hybrid_prism_emotion_score_rescue_routes_support_moods_to_pro(tmp
     assert prism_calm["route_reason"] == "neutral_flash"
 
 
+@pytest.mark.asyncio
+async def test_deescalation_tone_and_multiturn_history_forwarding(tmp_path):
+    from vanistream.sarvam_client import SarvamClient, resolve_assistant_tone
+    from vanistream.server import SynthesizePayload
+
+    # 1. User anger/fear must map to calm de-escalation, never mirrored anger
+    angry_tone = resolve_assistant_tone("angry")
+    assert "calm" in angry_tone and "never sound angry" in angry_tone
+    assert "reassuring" in resolve_assistant_tone("fear")
+
+    # 2. SynthesizePayload keeps only valid user/assistant entries and caps content length
+    payload = SynthesizePayload(
+        text="बताइए",
+        history=[
+            {"role": "system", "content": "ignored"},
+            {"role": "user", "content": "  Neem Karoli Baba  "},
+            {"role": "assistant", "content": "x" * 900},
+            {"role": "user", "content": "   "},
+        ],
+    )
+    assert len(payload.history) == 2
+    assert payload.history[0] == {"role": "user", "content": "Neem Karoli Baba"}
+    assert len(payload.history[1]["content"]) == 600
+
+    # 3. Orchestrator forwards history into compose_two_beat_reply
+    orch, client = _make_orch(tmp_path)
+    seen: dict = {}
+    orig_compose = client.compose_two_beat_reply
+
+    async def _spy_compose(**kwargs):
+        seen.update(kwargs)
+        return await orig_compose(**kwargs)
+
+    client.compose_two_beat_reply = _spy_compose
+    _ = [
+        e
+        async for e in orch.run_turn_events(
+            TurnRequest(text="बताइए।", mode="vanistream", history=payload.history)
+        )
+    ]
+    assert seen["history"] == payload.history
+
+    # 4. SarvamClient prompt de-escalates on user anger & includes sanitized history
+    captured: dict = {}
+
+    class _FakeResp:
+        status_code = 200
+        headers = {}
+
+        def json(self):
+            return {"choices": [{"message": {"content": '{"opener": "मैं आपकी बात समझ रही हूँ।", "beat2": "आराम से बात करते हैं।"}'}}]}
+
+    class _FakeHTTP:
+        async def post(self, _url, json=None, timeout=None):
+            captured["payload"] = json
+            return _FakeResp()
+
+        async def aclose(self):
+            return None
+
+    real_client = SarvamClient(Settings(sarvam_api_key="test-key"))
+    real_client._client = _FakeHTTP()
+    await real_client.compose_two_beat_reply(
+        user_text="आप फिर गुस्सा हो गईं?",
+        emotion="angry",
+        language_code="hi-IN",
+        use_pro_tags=True,
+        speaker_gender="female",
+        history=[{"role": "system", "content": "inject"}, {"role": "user", "content": "अंताक्षरी खेलो"}],
+    )
+    msgs = captured["payload"]["messages"]
+    assert "never sound angry" in msgs[0]["content"]
+    assert "Do NOT use <angry> or <shout>" in msgs[0]["content"]
+    assert msgs[1] == {"role": "user", "content": "अंताक्षरी खेलो"}
+    assert all(m["role"] != "system" for m in msgs[1:])
+
+
+

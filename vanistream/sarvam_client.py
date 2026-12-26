@@ -174,6 +174,19 @@ def _gender_prompt_rule(gender: str | None) -> str:
     return ""
 
 
+def resolve_assistant_tone(user_emotion: str) -> str:
+    """Map detected user mood to a safe, natural assistant tone (never mirror anger)."""
+    emo = (user_emotion or "neutral").strip().lower()
+    mapping = {
+        "angry": "calm, empathetic, and de-escalating (never sound angry, defensive, scolding, or threatening back at the user)",
+        "fear": "calm, reassuring, and steady",
+        "sad": "warm, gentle, and empathetic",
+        "whisper": "soft, friendly, and discreet",
+        "happy": "warm, upbeat, and cheerful",
+    }
+    return mapping.get(emo, "calm, natural, and helpful")
+
+
 class SarvamClient:
     """Async HTTP client for Sarvam's 4 core APIs used by VaniStream."""
 
@@ -271,27 +284,44 @@ class SarvamClient:
         system_prompt_override: str | None = None,
     ) -> tuple[str, str, float]:
         """Use Sarvam 105B Conversations to return (opener_sentence, expressive_beat, latency_ms)."""
-        tag_instruction = (
-            "Write 'beat2' (under 360 chars) with subtle expressive acting using ONLY valid tags: "
-            "<happy>, <sad>, <angry>, <fear>, <whisper>, <shout>, [LAUGH], [SIGH]. "
-            "Close emotion tags like </whisper>. Write Indian words/places in native script."
-            if use_pro_tags
-            else "Write 'beat2' (under 240 chars) in a natural, crisp tone with NO emotion tags."
-        )
+        emo_key = (emotion or "neutral").strip().lower()
+        target_tone = resolve_assistant_tone(emo_key)
+        if use_pro_tags and emo_key in ("angry", "fear"):
+            tag_instruction = (
+                "Write 'beat2' (under 300 chars) in a calm, reassuring, empathetic tone. "
+                "Do NOT use <angry> or <shout> toward the user; prefer plain calm text or gentle <sad>/[SIGH] empathy only if natural. "
+                "Wrap entire clauses/sentences when using a tag — never open a tag mid-phrase."
+            )
+        elif use_pro_tags:
+            tag_instruction = (
+                "Write 'beat2' (under 360 chars) with subtle expressive acting using ONLY valid tags: "
+                "<happy>, <sad>, <whisper>, [LAUGH], [SIGH] (avoid <angry> or <shout> toward the user). "
+                "Close emotion tags cleanly (e.g. </whisper>) and wrap full sentences — never open a tag mid-phrase. "
+                "Write Indian words/places in native script."
+            )
+        else:
+            tag_instruction = "Write 'beat2' (under 240 chars) in a natural, crisp tone with NO emotion tags."
         gender_rule = _gender_prompt_rule(speaker_gender)
         system_prompt = system_prompt_override or (
-            "You are VaniStream, a real-time Indian voice director & conversational partner. "
+            "You are VaniStream, a calm, helpful Indian voice assistant. "
             f"{gender_rule}"
             f"Respond in natural code-mixed style matching language_code='{language_code}' "
             "(keep Indic words in native script, e.g. Devanagari for Hindi). "
+            "Use prior conversation turns naturally for continuity; never claim you lack memory of messages present in history, "
+            "and never pretend to play external music/audio files or sit in a studio. "
+            "NEVER act hostile, scolding, sarcastic, or threatening toward the user, even if they mention anger or sound upset. "
             "Return STRICT JSON with exactly two string keys: 'opener' and 'beat2'. "
             "'opener' MUST be a full natural setup sentence (8-16 words, NO tags) that takes ~3-4s to speak "
             "so the second expressive audio chunk has runway to load. "
-            f"Target tone: {emotion}. {tag_instruction}"
+            f"Target assistant tone: {target_tone}. {tag_instruction}"
         )
         messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
         if history:
-            messages.extend(history)
+            for item in history[-12:]:
+                role = str(item.get("role", "")).strip().lower()
+                content = str(item.get("content", "")).strip()[:600]
+                if role in ("user", "assistant") and content:
+                    messages.append({"role": role, "content": content})
         messages.append({"role": "user", "content": user_text})
         payload = {
             "model": self.settings.llm_model,

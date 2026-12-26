@@ -19,7 +19,7 @@ import asyncio
 import base64
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable
 
 import httpx
@@ -68,6 +68,7 @@ class TurnRequest:
     flash_speaker: str | None = None
     pro_speaker: str | None = None
     turn_id: str | None = None
+    history: list[dict[str, str]] = field(default_factory=list)
 
 
 def should_route_to_pro(
@@ -302,7 +303,8 @@ class VaniStreamOrchestrator:
                 opener, beat2, rec.llm_latency_ms = await self.client.compose_two_beat_reply(
                     user_text=req.text, emotion=prism.emotion,
                     language_code=lang, use_pro_tags=use_pro,
-                    speaker_gender=speaker_gender)
+                    speaker_gender=speaker_gender,
+                    history=req.history or None)
                 raw = f"{opener} {beat2}".strip()
 
             limit = cfg.max_pro_chunk_chars

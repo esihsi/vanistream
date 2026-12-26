@@ -249,7 +249,13 @@
     <div class="grid">
       <div>
         <div class="card">
-          <h2>1 · Turn Composer</h2>
+          <h2>
+            <span>1 · Turn Composer</span>
+            <span style="display:flex;align-items:center;gap:6px;">
+              <span id="memoryBadge" class="tag">memory: 0/6</span>
+              <button type="button" id="newChatBtn" class="btn btn-sm">New Chat</button>
+            </span>
+          </h2>
           <div class="mode-row">
             <button class="mode-btn active" data-mode="vanistream">VaniStream (Hybrid)</button>
             <button class="mode-btn" data-mode="raw_pro">Raw Pro (Baseline)</button>
@@ -578,6 +584,20 @@
       $("liveLogBox").textContent = "Logs cleared.";
     });
 
+    const MAX_HISTORY_MESSAGES = 12; // 6 user/assistant turns
+    let chatHistory = [];
+    const stripTagsClient = (s) => String(s || "").replace(/<\/?[a-zA-Z_]+>|\[[A-Z_]+\]/g, " ").replace(/\s+/g, " ").trim();
+    function updateMemoryBadge() {
+      const turns = Math.floor(chatHistory.length / 2);
+      $("memoryBadge").textContent = `memory: ${turns}/6`;
+    }
+    $("newChatBtn").addEventListener("click", () => {
+      chatHistory = [];
+      updateMemoryBadge();
+      $("statusLine").textContent = "New chat started (conversation memory cleared).";
+      appendLog("CHAT RESET: conversation memory cleared.");
+    });
+
     function setMode(mode) {
       selectedMode = mode;
       document.querySelectorAll(".mode-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
@@ -706,6 +726,9 @@
 
       const wfBars = [];
       const firstChunkLogged = new Set();
+      const useDirect = $("directScript").checked;
+      let pendingReply = "";
+      let turnFailedOrCancelled = false;
       let cursor = 0;
 
       try {
@@ -715,8 +738,9 @@
           body: JSON.stringify({
             text,
             mode: selectedMode,
-            direct_script: $("directScript").checked,
+            direct_script: useDirect,
             sanitize_tags: $("sanitizeTags").checked,
+            history: useDirect ? [] : chatHistory.slice(-MAX_HISTORY_MESSAGES),
           }),
           signal: activeAbort.signal,
         });
@@ -742,7 +766,7 @@
               activeTurnId = evt.turn_id;
               $("statusLine").textContent = `Turn ${evt.turn_id} started (${evt.mode})…`;
               appendLog(`----------------------------------------------------------------`);
-              appendLog(`TURN ${evt.turn_id} START | mode=${evt.mode} live=${evt.live_api} breaker=${evt.breaker}`);
+              appendLog(`TURN ${evt.turn_id} START | mode=${evt.mode} live=${evt.live_api} breaker=${evt.breaker} hist=${useDirect ? 0 : chatHistory.length}`);
               appendLog(`  INPUT: ${text}`);
             } else if (evt.event === "prism_decision") {
               renderPrism(evt);
@@ -755,6 +779,9 @@
               cursor += evt.latency_ms || 45;
               renderWaterfall(wfBars, cursor + 300);
             } else if (evt.event === "script_compiled") {
+              if (!useDirect && evt.full_text) {
+                pendingReply = stripTagsClient(evt.full_text).slice(0, 600);
+              }
               if (evt.llm_latency_ms > 0) {
                 appendLog(`  105B (${evt.llm_latency_ms}ms) opener=${evt.flash_opener || ""}`);
                 if (evt.pro_beats && evt.pro_beats.length) {
@@ -821,12 +848,22 @@
             } else if (evt.event === "warning") {
               appendLog(`  WARN [${evt.stage || "runtime"}]: ${evt.message}`);
             } else if (evt.event === "turn_cancelled") {
+              turnFailedOrCancelled = true;
               $("statusLine").textContent = `Turn ${evt.turn_id} cancelled upstream (barge-in).`;
               appendLog(`  CANCELLED turn=${evt.turn_id}`);
             } else if (evt.event === "error") {
+              turnFailedOrCancelled = true;
               $("statusLine").textContent = `Error: ${evt.message}`;
               appendLog(`  ERROR: ${evt.message}`);
             } else if (evt.event === "turn_complete") {
+              if (!useDirect && pendingReply && !turnFailedOrCancelled) {
+                chatHistory.push({ role: "user", content: text.slice(0, 600) });
+                chatHistory.push({ role: "assistant", content: pendingReply });
+                if (chatHistory.length > MAX_HISTORY_MESSAGES) {
+                  chatHistory = chatHistory.slice(-MAX_HISTORY_MESSAGES);
+                }
+                updateMemoryBadge();
+              }
               const g = playGen;
               playChain = playChain.then(() => { if (g === playGen) flushHeld(); });
               updateKPIs(evt.summary, evt.cache, evt.breaker);
@@ -879,13 +916,25 @@
     });
     $("refreshReportBtn").addEventListener("click", refreshReport);
 
-    // Voice input using MediaRecorder -> /api/transcribe (Saaras v4)
+    // Voice input using MediaRecorder -> /api/transcribe (Saaras v4, 30s limit)
+    const MAX_MIC_SEC = 28;
     let mediaRecorder = null;
     let recChunks = [];
+    let micTimer = null;
+    let micLeft = MAX_MIC_SEC;
+
+    function stopMicTimer() {
+      if (micTimer) {
+        clearInterval(micTimer);
+        micTimer = null;
+      }
+      $("micBtn").textContent = "🎙 Voice Input";
+    }
+
     $("micBtn").addEventListener("click", async () => {
       if (mediaRecorder && mediaRecorder.state === "recording") {
+        stopMicTimer();
         mediaRecorder.stop();
-        $("micBtn").textContent = "🎙 Voice Input";
         return;
       }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -898,6 +947,7 @@
         mediaRecorder = new MediaRecorder(stream);
         mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) recChunks.push(e.data); };
         mediaRecorder.onstop = async () => {
+          stopMicTimer();
           stream.getTracks().forEach((t) => t.stop());
           const blob = new Blob(recChunks, { type: "audio/wav" });
           const fd = new FormData();
@@ -918,9 +968,23 @@
           }
         };
         mediaRecorder.start();
-        $("micBtn").textContent = "⏹ Stop Recording";
-        $("statusLine").textContent = "Recording… click Stop Recording when done.";
+        micLeft = MAX_MIC_SEC;
+        $("micBtn").textContent = `⏹ Stop (${micLeft}s)`;
+        $("statusLine").textContent = `Recording (auto-stops at ${MAX_MIC_SEC}s for Saaras v4 30s limit)…`;
+        micTimer = setInterval(() => {
+          micLeft -= 1;
+          if (micLeft <= 0) {
+            stopMicTimer();
+            if (mediaRecorder && mediaRecorder.state === "recording") {
+              appendLog(`STT auto-stopped at ${MAX_MIC_SEC}s (Saaras v4 30s limit).`);
+              mediaRecorder.stop();
+            }
+            return;
+          }
+          $("micBtn").textContent = `⏹ Stop (${micLeft}s)`;
+        }, 1000);
       } catch (err) {
+        stopMicTimer();
         $("statusLine").textContent = `Mic error: ${err.message}`;
       }
     });

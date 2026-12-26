@@ -39,6 +39,7 @@ class SynthesizePayload(BaseModel):
     flash_speaker: str | None = Field(default=None, max_length=80)
     pro_speaker: str | None = Field(default=None, max_length=80)
     turn_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=12)
 
     @field_validator("text")
     @classmethod
@@ -47,6 +48,17 @@ class SynthesizePayload(BaseModel):
         if not stripped:
             raise ValueError("text must not be empty or whitespace only")
         return stripped
+
+    @field_validator("history")
+    @classmethod
+    def _sanitize_history(cls, value: list[dict[str, str]]) -> list[dict[str, str]]:
+        cleaned: list[dict[str, str]] = []
+        for item in value[-12:]:
+            role = str(item.get("role", "")).strip().lower()
+            content = str(item.get("content", "")).strip()[:600]
+            if role in ("user", "assistant") and content:
+                cleaned.append({"role": role, "content": content})
+        return cleaned
 
 
 def _client_ip(request: Request, trust_proxy: bool = False) -> str:
@@ -233,6 +245,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             flash_speaker=payload.flash_speaker,
             pro_speaker=payload.pro_speaker,
             turn_id=payload.turn_id,
+            history=payload.history,
         )
 
         async def event_gen():
