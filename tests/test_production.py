@@ -134,3 +134,47 @@ def test_telemetry_pii_redaction_and_memory_cap(tmp_path):
     assert len(events) == 50
     assert "9876543210" not in events[0]["user_text"]
     assert events[0]["user_text"].startswith("[redacted ")
+
+
+async def test_prism_timeout_raises_504_and_lifespan_warmup_runs(tmp_path):
+    import httpx
+    import pytest
+    from vanistream.sarvam_client import SarvamAPIError, SarvamClient
+
+    seen_timeouts: list[float | None] = []
+
+    class _TimeoutHTTP:
+        async def post(self, _url, json=None, timeout=None):
+            seen_timeouts.append(timeout)
+            raise httpx.ReadTimeout("slow prism")
+
+        async def aclose(self):
+            return None
+
+    client = SarvamClient(Settings(sarvam_api_key="test-key", prism_timeout_sec=1.5))
+    client._client = _TimeoutHTTP()
+    with pytest.raises(SarvamAPIError) as exc_info:
+        await client.decide_routing("hello")
+    assert exc_info.value.status_code == 504
+    assert seen_timeouts == [1.5]
+
+    # Verify FastAPI lifespan triggers warmup() non-blockingly when live + warmup_on_start=True
+    warmed = {"n": 0}
+    settings = Settings(
+        mode="live",
+        sarvam_api_key="test-key",
+        warmup_on_start=True,
+        cache_dir=tmp_path / "wc",
+        telemetry_file=tmp_path / "wc" / "t.jsonl",
+    )
+    app = create_app(settings)
+
+    async def _fake_warmup():
+        warmed["n"] += 1
+        return 42.0
+
+    app.state.orchestrator.warmup = _fake_warmup
+    with TestClient(app) as tc:
+        assert tc.get("/api/health").status_code == 200
+    assert warmed["n"] == 1
+

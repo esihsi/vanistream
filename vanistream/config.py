@@ -53,6 +53,7 @@ class Settings:
     # Production guardrails
     pro_timeout_sec: float = 90.0
     flash_timeout_sec: float = 20.0
+    prism_timeout_sec: float = 1.8
     prism_pro_threshold: float = 0.55
     prism_emotion_score_threshold: float = 1.2
     max_pro_chunk_chars: int = 480
@@ -60,6 +61,7 @@ class Settings:
     cb_failure_threshold: int = 2
     cb_cooldown_sec: float = 30.0
     crossfade_ms: int = 45
+    warmup_on_start: bool = True
 
     # Security, quota & ops
     api_token: str | None = None
@@ -67,6 +69,8 @@ class Settings:
     max_upload_bytes: int = 10 * 1024 * 1024  # 10 MB
     cache_max_entries: int = 500
     cache_max_bytes: int = 256 * 1024 * 1024  # 256 MB
+    cache_ttl_sec: float = 86400.0  # 24h
+    cache_version: str = "v1"
     telemetry_max_memory: int = 2000
     redact_pii_telemetry: bool = False
     cors_origins: str = ""
@@ -98,6 +102,7 @@ class Settings:
         api_token = _env_str("VANISTREAM_API_TOKEN", "") or None
         redact_raw = _env_str("VANISTREAM_REDACT_PII_TELEMETRY", "false").lower()
         trust_proxy_raw = _env_str("VANISTREAM_TRUST_PROXY", "false").lower()
+        warmup_raw = _env_str("VANISTREAM_WARMUP_ON_START", "true").lower()
         return cls(
             sarvam_api_key=_env_str("SARVAM_API_KEY", ""),
             api_base_url=_env_str("SARVAM_API_BASE_URL", "https://api.sarvam.ai").rstrip("/"),
@@ -117,6 +122,7 @@ class Settings:
             sample_rate=_env_int("VANISTREAM_SAMPLE_RATE", 22050),
             pro_timeout_sec=_env_float("VANISTREAM_PRO_TIMEOUT_SEC", 90.0),
             flash_timeout_sec=_env_float("VANISTREAM_FLASH_TIMEOUT_SEC", 20.0),
+            prism_timeout_sec=max(0.2, _env_float("VANISTREAM_PRISM_TIMEOUT_SEC", 1.8)),
             prism_pro_threshold=_env_float("VANISTREAM_PRISM_PRO_THRESHOLD", 0.55),
             prism_emotion_score_threshold=_env_float("VANISTREAM_PRISM_EMOTION_SCORE_THRESHOLD", 1.2),
             max_pro_chunk_chars=_env_int("VANISTREAM_MAX_PRO_CHUNK_CHARS", 480),
@@ -124,11 +130,14 @@ class Settings:
             cb_failure_threshold=_env_int("VANISTREAM_CB_FAILURE_THRESHOLD", 2),
             cb_cooldown_sec=_env_float("VANISTREAM_CB_COOLDOWN_SEC", 30.0),
             crossfade_ms=_env_int("VANISTREAM_CROSSFADE_MS", 45),
+            warmup_on_start=warmup_raw in ("1", "true", "yes", "on"),
             api_token=api_token,
             rate_limit_rpm=max(0, _env_int("VANISTREAM_RATE_LIMIT_RPM", 60)),
             max_upload_bytes=max(1024, _env_int("VANISTREAM_MAX_UPLOAD_BYTES", 10 * 1024 * 1024)),
             cache_max_entries=max(0, _env_int("VANISTREAM_CACHE_MAX_ENTRIES", 500)),
             cache_max_bytes=max(0, _env_int("VANISTREAM_CACHE_MAX_BYTES", 256 * 1024 * 1024)),
+            cache_ttl_sec=max(0.0, _env_float("VANISTREAM_CACHE_TTL_SEC", 86400.0)),
+            cache_version=_env_str("VANISTREAM_CACHE_VERSION", "v1") or "v1",
             telemetry_max_memory=max(50, _env_int("VANISTREAM_TELEMETRY_MAX_MEMORY", 2000)),
             redact_pii_telemetry=redact_raw in ("1", "true", "yes", "on"),
             cors_origins=_env_str("VANISTREAM_CORS_ORIGINS", ""),

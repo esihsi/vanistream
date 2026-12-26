@@ -104,6 +104,7 @@ class VaniStreamOrchestrator:
             settings.cache_dir,
             max_entries=settings.cache_max_entries,
             max_bytes=settings.cache_max_bytes,
+            ttl_sec=settings.cache_ttl_sec,
         )
         self.breaker = breaker or CircuitBreaker(
             failure_threshold=settings.cb_failure_threshold,
@@ -116,10 +117,18 @@ class VaniStreamOrchestrator:
         )
         self._pro_sem = asyncio.Semaphore(max(1, settings.max_parallel_pro))
         self._active_turns: dict[str, asyncio.Task[Any]] = {}
+        self._synth_locks: dict[str, tuple[asyncio.Lock, int]] = {}
 
     @property
     def active_turns(self) -> int:
         return sum(1 for t in self._active_turns.values() if not t.done())
+
+    async def warmup(self) -> float | None:
+        """Warm upstream TLS + Sarvam Prism worker without failing startup on transient errors."""
+        try:
+            return await self.client.warmup()
+        except Exception:
+            return None
 
     async def shutdown(self) -> None:
         """Gracefully cancel all active turns and close upstream HTTP connections."""
@@ -163,7 +172,9 @@ class VaniStreamOrchestrator:
             codec=self.settings.audio_codec,
             sample_rate=self.settings.sample_rate,
             dict_id=self.settings.dict_id,
+            version=self.settings.cache_version,
         )
+        key = spec.digest()
         cached = self.cache.get(spec)
         if cached is not None:
             return (
@@ -180,36 +191,63 @@ class VaniStreamOrchestrator:
                 True,
             )
 
-        if prefer_stream:
-            try:
-                res = await self.client.tts_stream(
-                    text=text,
-                    model=model,
-                    speaker=speaker,
-                    language_code=language_code,
-                    on_chunk=on_chunk,
-                )
-            except SarvamAPIError as exc:
-                # If /stream is disabled on bulbul:v4-pro (HTTP 400/404), auto-fallback to REST
-                if exc.status_code in (400, 404, 405, 501):
+        lock, refs = self._synth_locks.get(key, (asyncio.Lock(), 0))
+        self._synth_locks[key] = (lock, refs + 1)
+        try:
+            async with lock:
+                # Re-check after acquiring single-flight lock so concurrent identical turns reuse audio.
+                cached = self.cache.get(spec)
+                if cached is not None:
+                    return (
+                        TTSResult(
+                            audio_bytes=cached,
+                            codec=self.settings.audio_codec,
+                            sample_rate=self.settings.sample_rate,
+                            model=model,
+                            speaker=speaker,
+                            transport="cache",
+                            ttfa_ms=1.0,
+                            total_ms=1.0,
+                        ),
+                        True,
+                    )
+
+                if prefer_stream:
+                    try:
+                        res = await self.client.tts_stream(
+                            text=text,
+                            model=model,
+                            speaker=speaker,
+                            language_code=language_code,
+                            on_chunk=on_chunk,
+                        )
+                    except SarvamAPIError as exc:
+                        # If /stream is disabled on bulbul:v4-pro (HTTP 400/404), auto-fallback to REST
+                        if exc.status_code in (400, 404, 405, 501):
+                            res = await self.client.tts_rest(
+                                text=text,
+                                model=model,
+                                speaker=speaker,
+                                language_code=language_code,
+                            )
+                        else:
+                            raise
+                else:
                     res = await self.client.tts_rest(
                         text=text,
                         model=model,
                         speaker=speaker,
                         language_code=language_code,
                     )
-                else:
-                    raise
-        else:
-            res = await self.client.tts_rest(
-                text=text,
-                model=model,
-                speaker=speaker,
-                language_code=language_code,
-            )
 
-        self.cache.put(spec, res.audio_bytes)
-        return res, False
+                self.cache.put(spec, res.audio_bytes)
+                return res, False
+        finally:
+            cur_lock, cur_refs = self._synth_locks[key]
+            if cur_refs <= 1:
+                self._synth_locks.pop(key, None)
+            else:
+                self._synth_locks[key] = (cur_lock, cur_refs - 1)
 
     def _safe_analyze(self, audio_bytes: bytes, source_text: str) -> AcousticReport | None:
         if self.settings.audio_codec != "wav" or not audio_bytes:
@@ -258,6 +296,8 @@ class VaniStreamOrchestrator:
             pro_transport="skipped",
         )
         tasks: list[asyncio.Task[Any]] = []
+        probe_claimed = False
+        probe_settled = False
         emit({"event": "turn_started", "turn_id": turn_id, "mode": req.mode,
               "live_api": cfg.is_live, "breaker": self.breaker.snapshot().state})
         try:
@@ -280,10 +320,14 @@ class VaniStreamOrchestrator:
                     prob_threshold=cfg.prism_pro_threshold,
                     emotion_score_threshold=cfg.prism_emotion_score_threshold,
                 )
-            if use_pro and not self.breaker.allow_request():
-                use_pro = False
-                route_reason = "circuit_open"
-                rec.degraded_reason = f"circuit_open({self.breaker.snapshot().retry_after_sec}s)"
+            if use_pro:
+                before_state = self.breaker.snapshot().state
+                if self.breaker.allow_request():
+                    probe_claimed = before_state == "half_open"
+                else:
+                    use_pro = False
+                    route_reason = "circuit_open"
+                    rec.degraded_reason = f"circuit_open({self.breaker.snapshot().retry_after_sec}s)"
             rec.prism_route = "pro" if use_pro else "flash"
             rec.prism_pro_probability = prism.route_to_pro_prob
             rec.prism_emotion = prism.emotion
@@ -446,11 +490,13 @@ class VaniStreamOrchestrator:
                         res, cached, ready = await relay(job)
                         if pro and not cached:
                             self.breaker.record_success()
+                            probe_settled = True
                     except (SarvamAPIError, httpx.HTTPError) as exc:
                         if not pro:
                             raise
                         status = getattr(exc, "status_code", None)
                         self.breaker.record_failure(status, getattr(exc, "retry_after_sec", None))
+                        probe_settled = True
                         degraded = rec.degraded_reason = f"pro_fallback_{status or 'network'}"
                         rec.pro_transport = "fallback_flash"
                         if sent:
@@ -536,6 +582,8 @@ class VaniStreamOrchestrator:
             rec.degraded_reason = "turn_failed"
             emit({"event": "error", "turn_id": turn_id, "message": str(exc)})
         finally:
+            if probe_claimed and not probe_settled:
+                self.breaker.release_probe()
             for job in tasks:
                 job.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

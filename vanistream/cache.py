@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import time
+import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,10 +25,12 @@ class CacheKeySpec:
     sample_rate: int = 22050
     dict_id: str | None = None
     backend: str = ""
+    version: str = "v1"
 
     def digest(self) -> str:
         payload = json.dumps(
             {
+                "version": self.version,
                 "backend": self.backend,
                 "model": self.model,
                 "speaker": self.speaker,
@@ -44,90 +50,120 @@ class CacheKeySpec:
 
 
 class AudioCache:
-    """Disk-backed content-addressable cache with LRU eviction and size caps."""
+    """Disk-backed content-addressable cache with O(1) in-memory LRU eviction, TTL, and atomic writes."""
 
     def __init__(
         self,
         cache_dir: Path | str,
         max_entries: int = 500,
         max_bytes: int = 256 * 1024 * 1024,
+        ttl_sec: float = 0.0,
+        clock=time.time,
     ) -> None:
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.max_entries = max_entries
         self.max_bytes = max_bytes
+        self.ttl_sec = max(0.0, ttl_sec)
+        self._clock = clock
         self.hits = 0
         self.misses = 0
         self.evictions = 0
+        # OrderedDict maps cache_key -> (path, byte_size, mtime_epoch); oldest first.
+        self._index: OrderedDict[str, tuple[Path, int, float]] = OrderedDict()
+        self._total_bytes = 0
+        self._load_index()
 
     def _path_for(self, key: str, codec: str) -> Path:
         safe_codec = "".join(ch for ch in codec.lower() if ch.isalnum()) or "bin"
         return self.cache_dir / f"{key}.{safe_codec}"
 
-    def _cache_files(self) -> list[Path]:
-        return [
-            f
-            for f in self.cache_dir.glob("*.*")
-            if f.is_file() and f.suffix not in (".jsonl", ".tmp")
-        ]
-
-    def _evict_if_needed(self) -> None:
-        if self.max_entries <= 0 and self.max_bytes <= 0:
-            return
-        files = self._cache_files()
-        sizes: list[tuple[float, int, Path]] = []
-        total_bytes = 0
-        for f in files:
+    def _load_index(self) -> None:
+        entries: list[tuple[float, str, Path, int]] = []
+        for f in self.cache_dir.glob("*.*"):
+            if not f.is_file() or f.suffix in (".jsonl", ".tmp") or f.name.startswith("."):
+                continue
             try:
                 st = f.stat()
             except OSError:
                 continue
-            sizes.append((st.st_mtime, st.st_size, f))
-            total_bytes += st.st_size
-        # Evict oldest-accessed entries first (LRU via mtime touch on get)
-        sizes.sort(key=lambda item: item[0])
-        count = len(sizes)
-        for _mtime, fsize, fpath in sizes:
-            over_count = self.max_entries > 0 and count > self.max_entries
-            over_bytes = self.max_bytes > 0 and total_bytes > self.max_bytes
-            if not (over_count or over_bytes):
-                break
-            try:
-                fpath.unlink(missing_ok=True)
-                count -= 1
-                total_bytes -= fsize
-                self.evictions += 1
-            except OSError:
-                continue
+            entries.append((st.st_mtime, f.stem, f, st.st_size))
+        entries.sort(key=lambda item: item[0])
+        for mtime, key, path, size in entries:
+            self._index[key] = (path, size, mtime)
+            self._total_bytes += size
+        self._evict_if_needed()
 
-    def get(self, spec: CacheKeySpec) -> bytes | None:
-        path = self._path_for(spec.digest(), spec.codec)
-        if path.exists():
-            data = path.read_bytes()
-            if not data or (data.startswith(b"RIFF") and len(data) <= 44):
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                self.misses += 1
-                return None
-            self.hits += 1
+    def _remove_entry(self, key: str, *, unlink_file: bool = True, count_eviction: bool = False) -> None:
+        item = self._index.pop(key, None)
+        if item is None:
+            return
+        path, size, _mtime = item
+        self._total_bytes = max(0, self._total_bytes - size)
+        if unlink_file:
             try:
-                path.touch()
+                path.unlink(missing_ok=True)
             except OSError:
                 pass
-            return data
-        self.misses += 1
-        return None
+        if count_eviction:
+            self.evictions += 1
+
+    def _evict_if_needed(self) -> None:
+        if self.max_entries <= 0 and self.max_bytes <= 0:
+            return
+        while self._index:
+            over_count = self.max_entries > 0 and len(self._index) > self.max_entries
+            over_bytes = self.max_bytes > 0 and self._total_bytes > self.max_bytes
+            if not (over_count or over_bytes):
+                break
+            oldest_key = next(iter(self._index))
+            self._remove_entry(oldest_key, unlink_file=True, count_eviction=True)
+
+    def get(self, spec: CacheKeySpec) -> bytes | None:
+        key = spec.digest()
+        entry = self._index.get(key)
+        if entry is None:
+            self.misses += 1
+            return None
+        path, _size, inserted_at = entry
+        if self.ttl_sec > 0 and (self._clock() - inserted_at) >= self.ttl_sec:
+            self._remove_entry(key, unlink_file=True, count_eviction=True)
+            self.misses += 1
+            return None
+        try:
+            data = path.read_bytes()
+        except OSError:
+            self._remove_entry(key, unlink_file=False)
+            self.misses += 1
+            return None
+        if not data or (data.startswith(b"RIFF") and len(data) <= 44):
+            self._remove_entry(key, unlink_file=True)
+            self.misses += 1
+            return None
+        self._index.move_to_end(key)
+        self.hits += 1
+        return data
 
     def put(self, spec: CacheKeySpec, audio_bytes: bytes) -> str:
         if not audio_bytes or (audio_bytes.startswith(b"RIFF") and len(audio_bytes) <= 44):
             return ""
         key = spec.digest()
         path = self._path_for(key, spec.codec)
-        tmp = path.with_suffix(f"{path.suffix}.tmp")
-        tmp.write_bytes(audio_bytes)
-        tmp.replace(path)
+        tmp = self.cache_dir / f".{key}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            tmp.write_bytes(audio_bytes)
+            tmp.replace(path)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        if key in self._index:
+            self._remove_entry(key, unlink_file=False)
+        self._index[key] = (path, len(audio_bytes), self._clock())
+        self._total_bytes += len(audio_bytes)
+        self._index.move_to_end(key)
         self._evict_if_needed()
         return key
 
@@ -137,18 +173,11 @@ class AudioCache:
         return round(self.hits / total, 4) if total else 0.0
 
     def stats(self) -> dict[str, int | float]:
-        files = self._cache_files()
-        bytes_used = 0
-        for f in files:
-            try:
-                bytes_used += f.stat().st_size
-            except OSError:
-                continue
         return {
             "hits": self.hits,
             "misses": self.misses,
             "hit_rate": self.hit_rate,
-            "entries": len(files),
-            "bytes_used": bytes_used,
+            "entries": len(self._index),
+            "bytes_used": self._total_bytes,
             "evictions": self.evictions,
         }

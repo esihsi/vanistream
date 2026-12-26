@@ -228,6 +228,11 @@ class SarvamClient:
     async def aclose(self) -> None:
         await self._client.aclose()
 
+    async def warmup(self) -> float:
+        """Warm TLS connection pool and Sarvam Prism worker on server startup."""
+        res = await self.decide_routing("ping")
+        return res.latency_ms
+
     async def decide_routing(self, text: str) -> PrismDecision:
         """Call Sarvam Prism (POST /v2/systemone) to route Flash vs Pro in ~44ms."""
         payload = {
@@ -271,8 +276,12 @@ class SarvamClient:
                 },
             },
         }
+        timeout = self.settings.prism_timeout_sec
         t0 = time.perf_counter()
-        resp = await self._client.post("/v2/systemone", json=payload, timeout=15.0)
+        try:
+            resp = await self._client.post("/v2/systemone", json=payload, timeout=timeout)
+        except httpx.TimeoutException as exc:
+            raise SarvamAPIError(f"Sarvam Prism timeout after {timeout}s", status_code=504) from exc
         latency_ms = (time.perf_counter() - t0) * 1000.0
         if resp.status_code >= 400:
             raise SarvamAPIError(
@@ -628,6 +637,9 @@ class MockSarvamClient:
 
     async def aclose(self) -> None:
         return None
+
+    async def warmup(self) -> float:
+        return 0.0
 
     async def decide_routing(self, text: str) -> PrismDecision:
         await asyncio.sleep(0.045)  # ~45ms realistic Prism latency

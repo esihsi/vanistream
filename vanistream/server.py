@@ -11,7 +11,9 @@ Features:
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -28,6 +30,7 @@ from .sarvam_client import MockSarvamClient
 from .security import TURN_ID_RE, SlidingWindowRateLimiter, verify_bearer_token
 
 WEB_INDEX = Path(__file__).resolve().parent.parent / "web" / "index.html"
+logger = logging.getLogger("vanistream")
 
 
 class SynthesizePayload(BaseModel):
@@ -125,8 +128,21 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        yield
-        await orch.shutdown()
+        warmup_task: asyncio.Task[None] | None = None
+        if cfg.is_live and cfg.warmup_on_start:
+            async def _run_warmup() -> None:
+                ms = await orch.warmup()
+                if ms is not None:
+                    logger.info("Warm-up completed (Prism/TLS ready in %.1f ms)", ms)
+
+            warmup_task = asyncio.create_task(_run_warmup())
+        try:
+            yield
+        finally:
+            if warmup_task is not None and not warmup_task.done():
+                warmup_task.cancel()
+                await asyncio.gather(warmup_task, return_exceptions=True)
+            await orch.shutdown()
 
     application = FastAPI(
         title="VaniStream",
