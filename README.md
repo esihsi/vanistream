@@ -81,18 +81,51 @@ python scripts/export_feedback.py --out outputs/beta_feedback_report.md
 4. **Header-Level Observability & Barge-In (`vanistream/sarvam_client.py`)** — Uses `httpx.AsyncClient` directly to record exact byte-level TTFA, `x-tts-warnings`, and `request_id`, and aborts upstream HTTP streams immediately on user interruption (`POST /api/cancel/{turn_id}`).
 5. **Zero-LLM DSP Sanity Checks (`vanistream/dsp.py`)** — Pure `numpy` + stdlib `wave` checks duration-to-character ratios, RMS dBFS, clipping, and trailing silence in milliseconds, plus RMS-matched 45ms equal-power crossfading.
 
-## Verified `bulbul:v4-pro` Beta Field Findings (`aparna_hi_customer`, `hi-IN`)
+## Verified Beta Field Findings (11 Findings · 69+ Live Turns)
 
-Measured live on Dec 25, 2026 via `scripts/smoke_test.py` and `scripts/emotion_probe.py`:
+Measured live across Dec 25–26, 2026 via `scripts/eval_suite.py`, `scripts/nobroker_conversation.py`, `scripts/smoke_test.py`, and the web studio. Full reproducible `request_id`s, `x-tts-warnings`, and audio profiles live in [`docs/BETA_FEEDBACK_NOTES.md`](docs/BETA_FEEDBACK_NOTES.md).
 
-| Finding | Evidence | How VaniStream Handles It |
-|---|---|---|
-| **Same-speaker Flash → Pro seam** | Ear-checked across `ab_flash_to_pro_seam.wav` | Safe to open on `bulbul:v4-flash` and crossfade into `bulbul:v4-pro` |
-| **44-byte WAV header flush skews naive TTFA** | `ch1=44B` at `79.1 ms` vs real PCM at `139.5 ms` (Pro) and `198.8 ms` vs `312.9 ms` (Flash) | Separates `first_byte_ms` from post-header `pcm_ttfa_ms` |
-| **+3.8 to +4.7 dB loudness cliff (Flash vs Pro)** | Flash `-14.4 / -17.7 dBFS` vs Pro `-19.1 / -21.5 dBFS` (same speaker) | Automatic RMS gain matching + 45ms equal-power crossfade |
-| **Silent `peak_clipping` with `warn=[]`** | Pro stream `clipped=6` (`crest=21.8 dB`, `req=20261225_f183bbd9-...`), isolated `<angry>` `clipped=1` | Zero-LLM DSP clipped-sample detector + `tanh` soft peak limiter |
-| **Emotion stacking dampens `<angry>`** | Stacked `<whisper> + [SIGH] + <angry>` sounded flat; isolated `<angry>` hit hard | `split_emotion_beats()` isolates each emotion tag into its own parallel Pro `/stream` call |
-| **Fast warm streaming on Pro** | `pcm_ttfa=110–252 ms`, `total=814.5 ms` for `8.66s` audio (~10.6× real-time) | Streams all isolated beats in parallel behind Flash Beat 1 (`+4180 ms` runway) |
+### 1 · Unbiased Alternating Streaming Latency (`n=6` per model per voice, warmed sockets)
+
+| Speaker | Model | Header p50/p95 | PCM TTFA p50/p95 | Total p50 | RTF p50 | Jitter p95/max | Runway p50/min |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `aparna_hi_customer` | `bulbul:v4-flash` | 58.6 / 81.65 ms | 126.75 / 150.57 ms | 482.9 ms | 0.11 | 132.84 / 244.4 ms | +4244 / +3858 ms |
+| `aparna_hi_customer` | `bulbul:v4-pro` | 79.7 / 98.22 ms | 127.55 / 140.35 ms | 692.75 ms | 0.10 | 202.49 / 262.4 ms | — |
+| `mukul_hi_suspense` | `bulbul:v4-flash` | 98.65 / 143.88 ms | 145.45 / 196.8 ms | 582.5 ms | 0.12 | 144.98 / 292.2 ms | +4563 / +4282 ms |
+| `mukul_hi_suspense` | `bulbul:v4-pro` | 77.05 / 127.32 ms | 137.35 / 177.0 ms | 729.2 ms | 0.10 | 168.49 / 292.4 ms | — |
+
+> **Honest takeaway:** On warm healthy sockets, `bulbul:v4-pro` `/stream` matches Flash PCM TTFA (`127–137 ms`, `RTF 0.10`). VaniStream's biggest steady-state wins are **resilience (`429`/timeout fallback), Prism cost routing, `-1.0 dBTP` loudness/clipping safety, and malformed-tag sanitization**. The `244–292 ms` max chunk arrival gaps prove why live clients need a **`250–350 ms` jitter buffer**.
+
+### 2 · Adversarial Tag Sanitization A/B (`flatten_conflicting_emotions()`)
+
+Cross-closed 3–4 emotion tags bypass `x-tts-warnings` and collapse cadence severely (`1.89–4.26 ch/s`). Sanitizing to 1 dominant emotion fixed every run with **`0` warnings and `0` clipped samples**:
+
+| Case | Speaker | Raw (dur / clip / warn) | Sanitized (dur / clip / warn) | Speedup |
+|---|---|---:|---:|---:|
+| `f8_cross_closed_3way` | `aparna_hi_customer` | 13.83s / 0 / w=1 | **8.88s / 0 / w=0** | **−36%** |
+| `f8_cross_closed_3way` | `mukul_hi_suspense` | 9.03s / 0 / w=1 | **6.56s / 0 / w=0** | **−27%** |
+| `f9_cross_closed_4way` | `aparna_hi_customer` | 11.27s / 0 / w=0 | **3.60s / 0 / w=0** | **3.13×** |
+| `f9_cross_closed_4way` | `aparna_hi_customer` (re-run) | 10.07s / 0 / w=0 | **3.20s / 0 / w=0** | **3.15×** |
+| `f9_cross_closed_4way` | `mukul_hi_suspense` | 9.03s / **1** / w=0 | **3.60s / 0 / w=0** | **2.51×** |
+
+### 3 · Summary of All 11 Verified Findings
+
+| # | Finding | Evidence | How VaniStream Handles It |
+|---|---|---|---|
+| **1** | **Silent `0.0 dBFS` clipping (`warn=[]`)** | Hits `<angry>`, `<happy>+[LAUGH]`, neutral Hindi, compiled English, and plain **Flash** (`KYC/NOC`) | Zero-LLM DSP detector + `-1.0 dBTP` live PCM & Web Audio soft limiter (`CLIENT -1dBTP`) |
+| **2** | **Emotion stacking dampens `<angry>`** | Stacked `<whisper>+[SIGH]+<angry>` sounded flat; isolated `<angry>` hit hard | `split_emotion_beats()` isolates each emotion into parallel Pro `/stream` calls |
+| **3** | **Flash → Pro loudness cliff** | Same-speaker seam (`aparna_hi_customer`) showed `+3.8` to `+4.7 dB` gap | Dynamic windowed leveling + tag-aware `EMOTION_TARGET_DBFS` + 45ms crossfade |
+| **4** | **`44B` WAV header skews naive TTFA** | Header arrives `~47–68 ms` before first real PCM audio sample | Separates `first_byte_ms` from post-header `pcm_ttfa_ms` |
+| **5** | **Missing speaker `gender` metadata** | Female voice emitted masculine Hindi verbs until prompted (`0/8` slips after fix) | `infer_speaker_gender()` injects Indic grammatical gender rule into 105B |
+| **6–7** | **Nested/repeated tags & precedence** | Cleanly warns & confirms **innermost/last wins** (`<whisper><fear>`→`<fear>`, `...<shout>`→`<shout>`) | `_balance_tags()` deduplicates repeated open/close tags emitted by 105B |
+| **8–9** | **Cross-closed tags collapse cadence silently** | `9.59–13.83s` (`1.89–4.26 ch/s`) with incomplete or zero `x-tts-warnings` | `flatten_conflicting_emotions()` + tag-stripped `chars_per_sec` (`< 5.5` flag) |
+| **10** | **Prism `noul` vs `choice`+`score` gap** | `8/8` NoBroker moods right via `choice`+`score` (`71–97 ms` warm vs `4.1s` cold), `0/5` escalated via `noul` | `should_route_to_pro()` rescues `emotion != "neutral" and acting_score >= 1.2` |
+| **11** | **`[SIGH]` + `<whisper>` RMS swing** | Ear-checked: stayed whispered, yet RMS jumped `+10.5 dB` (`-28.8 → -18.3 dB`) | Documents why whole-clip RMS alone cannot classify `<whisper>` with `[SIGH]` |
+
+### 4 · 69-Turn Web Studio Snapshot (`2026-12-26 07:51 UTC`)
+- **Turns logged:** `69` (`vanistream`: `61`, `raw_pro`: `4`) · **Warnings:** `10` · **Anomalies:** `12` · **Barge-in cancels:** `1` · **Degraded fallbacks:** `0`
+- **VaniStream perceived TTFA p50 / p95:** `592.4 ms` / `953.5 ms` *(end-to-end incl. Prism + 105B + Flash)* vs **Raw Pro:** `733.8 ms` / `789.3 ms` (**`−141.4 ms` p50**) · **Pro backend p50 / p95:** `246.6 ms` / `311.0 ms`
+- **Saaras v4 closed-loop check:** **`0 / 49`** spoken tag leaks (`22` matrix clips + `27` NoBroker clips); Hinglish real-estate terms (`Koramangala`, `Indiranagar`, `2BHK`, `₹35,000`, `₹1.5 lakh`, `5/1`, `KYC`, `UPI`, `EMI`, `NOC`) nailed (`1150 sq.ft` read digit-by-digit).
 
 ## Production Deployment & Runbook
 
@@ -142,6 +175,10 @@ python scripts/eval_suite.py --dry-run --mode quick
 python scripts/eval_suite.py --mode quick --speakers aparna_hi_customer
 python scripts/eval_suite.py --mode standard --speakers aparna_hi_customer --save-audio
 python scripts/eval_suite.py --mode full --speakers aparna_hi_customer,mukul_hi_suspense --languages hi-IN
+
+# Multi-mood 8-turn NoBroker conversation runner (full logs, JSONL traces, stitched WAVs)
+python scripts/nobroker_conversation.py --dry-run --mode quick
+python scripts/nobroker_conversation.py --speakers aparna_hi_customer --verify-stt
 ```
 
 `scripts/eval_suite.py` runs 5 suites (alternating warm latency/jitter, acoustic & silent-clipping matrix, raw vs sanitized adversarial tag A/B, optional closed-loop `saaras:v4` verbatim tag-leak check, and runtime E2E invariants) and writes `results.json` + paste-ready `report.md` under `outputs/eval_suite/<timestamp>/`.
