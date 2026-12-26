@@ -336,8 +336,35 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   - `saaras:v4` transcribed Bhojpuri `"हम तोहरा से"` as `"हम तरह से"` twice (`20261226_40368c18-ffff-4b6a-b916-c513cbe9b0cf`, `20261226_67965db9-85ae-4f83-827e-29588201cc11`) and `"बानी"` as `"बानें"` (`20261226_d7f8fb57-3141-48f1-8caa-8ed26339d8f2`); `105B` also echoed `"हम तरह से..."` back verbatim (`385ef21c34`, `2f8da4d3b6`), and promised Bhojpuri then answered in standard Hindi (`c0022f1157`).
   - `bulbul:v4-pro` `<happy>` spoke short Bhojpuri `"<happy>हम खुश बानें।</happy>"` slowly at `6.02 ch/s` and dropped to `rms=-20.23 dB` (`20261226_91800e73-ac7b-4528-a02d-7cda23700fb8`, `dur=2.16s`). *(Eval calibration note: two `7.84–7.95 ch/s` Flash clips — `20261226_832518a0-...` & `20261226_696f3b98-...` — had `"11 मई 1965"` / `"12 बजे"`, where digits expand to longer spoken words in audio than raw character length.)*
 
+---
 
+## Finding 20 — 10-Indian-Language Cross-Lingual Matrix (`20261226_135149`, `aparna_hi_customer`, `30/30` OK)
+- **Scope:** `hi-IN, bn-IN, ta-IN, te-IN, kn-IN, ml-IN, mr-IN, gu-IN, pa-IN, od-IN` × 3 cases (`flash_neutral`, `pro_whisper`, `pro_happy_inr` with localized INR currency words) = **30 live `/stream` calls, `0` errors, `0` warnings**.
+- **True post-header PCM TTFA medians:**
+  - `bulbul:v4-flash` neutral: **`171.1 ms`** (`135.8–399.8 ms`; `399.8 ms` cold on `hi-IN`)
+  - `bulbul:v4-pro` `<whisper>`: **`137.1 ms`** (`131.6–188.3 ms` — **faster than Flash on 9/10 languages!**)
+  - `bulbul:v4-pro` `<happy>+[LAUGH]`: **`149.3 ms`** (`135.2–209.1 ms`)
+- **Cross-lingual silent clipping & `-1.0 dBTP` overshoots (`warn=[]`):**
+  - **2 hard `0.0 dBFS` clips (`warn=[]`):**
+    - `mr-IN` `flash_neutral` (`20261226_b274ed79-65cf-4067-a9dd-75ba842dd2d5`): `peak=0.0 dB`, **`clip=4`**, `warn=[]`
+    - `hi-IN` `pro_happy_inr` (`20261226_e3a3bcd2-573e-418f-b5df-52db2b18bde7`): `peak=-0.01 dB`, **`clip=1`**, `warn=[]`
+  - **7 / 30 (23.3%) clips exceeded `-1.0 dBTP`:** Flash (`bn-IN` `-0.23 dB`, `mr-IN` `0.0 dB`, `pa-IN` `-0.12 dB`) and Pro `<happy>+[LAUGH]` (`hi-IN` `-0.01 dB`, `ta-IN` `-0.58 dB`, `kn-IN` `-0.26 dB`, `mr-IN` `-0.27 dB`).
+- **8.1 dB cross-lingual `<whisper>` attenuation spread (`flash_neutral − pro_whisper` RMS):**
+  - Strongest drop: `kn-IN` (`−12.76 dB`, `-29.34 dB`), `gu-IN` (`−11.67 dB`, `-29.96 dB`), `ml-IN` (`−10.30 dB`), `bn-IN`/`te-IN` (`−9.90 dB`), `ta-IN` (`−9.00 dB`), `pa-IN` (`−8.92 dB`), `hi-IN` (`−8.83 dB`).
+  - **Weakest outliers (recommend ear-check / prosody review):** **`od-IN`** (`−4.70 dB`, `-22.08 dB`, `20261226_bba095bd-3888-4237-8a45-2171213faeb8`) and **`mr-IN`** (`−6.83 dB`, `-23.80 dB`, `20261226_2b37e1e1-1cc4-47b9-a562-b469854f4844`).
+- **Non-whisper Flash → Pro loudness seam across all 10 scripts:** Median `flash_neutral` **`-17.61 dB`** vs `pro_happy_inr` **`-18.46 dB`** (**`+0.85 dB`** median gap; range `−0.03 dB` on `ml-IN` to `+2.11 dB` on `kn-IN`).
+- **`[LAUGH]` + expanded INR digits skew naive `ch/s` rate checks:** `pro_happy_inr` median **`6.75 ch/s`** across all 10 languages (vs `13.86` neutral Flash), dipping to **`4.99 ch/s`** on `bn-IN` (`dur=9.22s`, `20261226_16979660-5757-4c52-993b-0ad82644ab13`) — suggests `analyze_wav()` / server cadence guards should widen thresholds when `[LAUGH]` or multi-digit numbers are present.
+- **Full per-language summary table:**
 
-
-
-
+| Lang | Script | Flash TTFA | Pro Whisper TTFA / Drop | Pro Happy TTFA / Gap / ch/s | Clips (`warn=[]`) | Key `request_id` |
+|---|---|---:|---:|---:|---:|---|
+| `hi-IN` | Devanagari | 399.8 ms | 136.5 ms / −8.83 dB | 209.1 ms / +0.50 dB / 6.42 | **1** (Pro) | `20261226_e3a3bcd2-573e-418f-b5df-52db2b18bde7` |
+| `bn-IN` | Bengali | 156.3 ms | 137.7 ms / −9.90 dB | 160.8 ms / +1.25 dB / **4.99** | 0 | `20261226_16979660-5757-4c52-993b-0ad82644ab13` |
+| `ta-IN` | Tamil | 155.8 ms | 135.8 ms / −9.00 dB | 135.2 ms / +0.39 dB / 7.21 | 0 | `20261226_e0db374a-0f5e-4ab8-b361-78c4b9d659a0` |
+| `te-IN` | Telugu | 149.0 ms | 142.3 ms / −9.90 dB | 137.8 ms / +1.88 dB / 6.07 | 0 | `20261226_46b70a17-6012-4f4a-8bef-b31e5b581e8e` |
+| `kn-IN` | Kannada | 135.8 ms | 138.0 ms / **−12.76 dB** | 139.0 ms / +2.11 dB / 6.11 | 0 | `20261226_52d2e9c2-e075-4367-b7b9-1faae8470937` |
+| `ml-IN` | Malayalam | 151.6 ms | 133.3 ms / −10.30 dB | 172.6 ms / −0.03 dB / 7.06 | 0 | `20261226_7a4f1deb-26bb-4dff-8ce0-10a465e13ad2` |
+| `mr-IN` | Devanagari | 186.5 ms | 136.5 ms / **−6.83 dB** | 142.1 ms / +0.68 dB / 7.14 | **4** (Flash) | `20261226_b274ed79-65cf-4067-a9dd-75ba842dd2d5` |
+| `gu-IN` | Gujarati | 185.8 ms | 141.0 ms / −11.67 dB | 141.2 ms / +0.72 dB / 7.01 | 0 | `20261226_33d7f5f1-a62d-4f30-af11-08e5f9da9f13` |
+| `pa-IN` | Gurmukhi | 189.8 ms | 131.6 ms / −8.92 dB | 208.2 ms / +1.02 dB / 7.57 | 0 | `20261226_c3709adb-5d7e-4275-b0ea-229f948c55cd` |
+| `od-IN` | Odia | 186.0 ms | 188.3 ms / **−4.70 dB** | 156.5 ms / +0.87 dB / 6.48 | 0 | `20261226_bba095bd-3888-4237-8a45-2171213faeb8` |

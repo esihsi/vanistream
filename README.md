@@ -81,7 +81,7 @@ python scripts/export_feedback.py --out outputs/beta_feedback_report.md
 4. **Header-Level Observability & Barge-In (`vanistream/sarvam_client.py`)** — Uses `httpx.AsyncClient` directly to record exact byte-level TTFA, `x-tts-warnings`, and `request_id`, and aborts upstream HTTP streams immediately on user interruption (`POST /api/cancel/{turn_id}`).
 5. **Zero-LLM DSP Sanity Checks (`vanistream/dsp.py`)** — Pure `numpy` + stdlib `wave` checks duration-to-character ratios, RMS dBFS, clipping, and trailing silence in milliseconds, plus RMS-matched 45ms equal-power crossfading.
 
-## Verified Beta Field Findings (19 Findings · 140+ Live Turns)
+## Verified Beta Field Findings (20 Findings · 10 Indian Languages · 170+ Live Calls)
 
 Measured live across Dec 25–26, 2026 via `scripts/eval_suite.py`, `scripts/nobroker_conversation.py`, `scripts/smoke_test.py`, and the web studio. Full reproducible `request_id`s, `x-tts-warnings`, and audio profiles live in [`docs/BETA_FEEDBACK_NOTES.md`](docs/BETA_FEEDBACK_NOTES.md).
 
@@ -108,13 +108,13 @@ Cross-closed 3–4 emotion tags bypass `x-tts-warnings` and collapse cadence sev
 | `f9_cross_closed_4way` | `aparna_hi_customer` (re-run) | 10.07s / 0 / w=0 | **3.20s / 0 / w=0** | **3.15×** |
 | `f9_cross_closed_4way` | `mukul_hi_suspense` | 9.03s / **1** / w=0 | **3.60s / 0 / w=0** | **2.51×** |
 
-### 3 · Summary of All 19 Verified Findings
+### 3 · Summary of All 20 Verified Findings
 
 | # | Finding | Evidence | How VaniStream Handles It |
 |---|---|---|---|
-| **1, 12, 18** | **Silent `0.0 dBFS` clipping (`warn=[]`)** | Hits `<angry>`, `<happy>+[LAUGH]`, neutral Pro & plain untagged **Flash** (~1 in 8 segments) | Zero-LLM DSP detector + `-1.0 dBTP` live PCM & Web Audio soft limiter (`CLIENT -1dBTP`) |
+| **1, 12, 18** | **Silent `0.0 dBFS` clipping (`warn=[]`)** | Hits `<angry>`, `<happy>+[LAUGH]`, neutral Pro & plain untagged **Flash** (~1 in 8 segments; incl. `mr-IN` `clip=4`) | Zero-LLM DSP detector + `-1.0 dBTP` live PCM & Web Audio soft limiter (`CLIENT -1dBTP`) |
 | **2** | **Emotion stacking dampens `<angry>`** | Stacked `<whisper>+[SIGH]+<angry>` sounded flat; isolated `<angry>` hit hard | `split_emotion_beats()` isolates each emotion into parallel Pro `/stream` calls |
-| **3** | **Flash → Pro loudness cliff** | Same-speaker seam (`aparna_hi_customer`) showed `+3.8` to `+4.7 dB` gap | Locked per-segment gain (`30 ms` ramp) + tag-aware `EMOTION_TARGET_DBFS` + gentler compression |
+| **3** | **Flash → Pro loudness cliff** | Same-speaker `hi-IN` seam showed `+3.8` to `+4.7 dB`; 10-lang non-whisper median `+0.85 dB` | Locked per-segment gain (`30 ms` ramp) + tag-aware `EMOTION_TARGET_DBFS` + gentler compression |
 | **4, 13** | **`44B` WAV header & `1.5–1.7s` tail spikes** | Header arrives `~47–68 ms` before first PCM; Flash hit `1500–1698 ms` tails | Separates `first_byte_ms` vs `pcm_ttfa_ms`; held cushion kept **`gaps=0ms`** across 56+ live UI turns |
 | **5** | **Missing speaker `gender` metadata** | Female voice emitted masculine Hindi verbs until prompted (`0/65+` slips after fix) | `infer_speaker_gender()` injects Indic grammatical gender rule into 105B |
 | **6–7** | **Nested/repeated tags & precedence** | Cleanly warns & confirms **innermost/last wins** (`<whisper><fear>`→`<fear>`, `...<shout>`→`<shout>`) | `_balance_tags()` deduplicates repeated open/close tags emitted by 105B |
@@ -124,8 +124,17 @@ Cross-closed 3–4 emotion tags bypass `x-tts-warnings` and collapse cadence sev
 | **15** | **`saaras:v4` 30s limit & stateless turns** | `HTTP 400` above 30s audio + lost conversation context | `28s` UI mic countdown auto-stop (saved 3 live turns cleanly) + 6-turn bounded `history` |
 | **16–17** | **Empty `105B` turn, opener lock-in, `डॉ.` split & `1965-05-11` error** | Turn `5822fa9247` returned empty JSON (`162 ms`); `11 May 1965` called Wednesday (was Tuesday); `डॉ.` split mid-name | Empty-JSON retry + polite Flash fallback, non-breaking abbreviation splitter, fresh-opener & factual humility prompt |
 | **19** | **Dialect & script code-switching** | Gujarati script synthesized cleanly under `hi-IN` (`11.16 ch/s`); Bhojpuri `"तोहरा"` transcribed as `"तरह"`, `<happy>` at `6.02 ch/s` | Prompt allows native-script dialect/language switching when user explicitly asks |
+| **20** | **10-Indian-language matrix (`30/30` OK)** | `hi, bn, ta, te, kn, ml, mr, gu, pa, od` — Pro `<whisper>` median **`137.1 ms`** vs Flash **`171.1 ms`**; `od-IN` (`−4.70 dB`) & `mr-IN` (`−6.83 dB`) whisper drop weaker than `kn-IN` (`−12.76 dB`) | `vanistream/languages.py` + `scripts/multilang_probe.py` + UI language dropdown (`or-IN → od-IN` alias) |
 
-### 4 · Live Voice Studio Snapshots (Dec 26, 2026)
+### 4 · Live 10-Language Probe (`20261226_135149`, `aparna_hi_customer`, `30/30` OK)
+Run across all **10 Indian languages** (`hi-IN, bn-IN, ta-IN, te-IN, kn-IN, ml-IN, mr-IN, gu-IN, pa-IN, od-IN`) via `python scripts/multilang_probe.py --speaker aparna_hi_customer`:
+
+- **0 errors / 0 warnings**, **2 silent `0.0 dBFS` clips** (`mr-IN` Flash `clip=4`, `hi-IN` Pro `<happy>+[LAUGH]` `clip=1`), **7/30 (23.3%) > −1.0 dBTP**.
+- **PCM TTFA medians:** Flash neutral **`171.1 ms`** · Pro `<whisper>` **`137.1 ms`** (faster on 9/10 languages!) · Pro `<happy>+[LAUGH]` **`149.3 ms`**.
+- **Cross-lingual `<whisper>` RMS drop (`flash − whisper`):** `kn-IN` `−12.76 dB`, `gu-IN` `−11.67 dB`, `ml-IN` `−10.30 dB`, `bn-IN`/`te-IN` `−9.90 dB`, `ta-IN` `−9.00 dB`, `pa-IN` `−8.92 dB`, `hi-IN` `−8.83 dB` · outliers **`mr-IN` `−6.83 dB`**, **`od-IN` `−4.70 dB`**.
+- **`[LAUGH]` + INR digits:** `pro_happy_inr` median **`6.75 ch/s`** (dipped to `4.99 ch/s` on `bn-IN`).
+
+### 5 · Live Voice Studio Snapshots (Dec 26, 2026)
 - **84-turn benchmark + studio aggregate (`08:43 UTC`):** `vanistream`: `76`, `raw_pro`: `4` · **Perceived TTFA p50/p95:** `604.3 / 953.5 ms` vs **Raw Pro:** `733.8 / 789.3 ms` · **Pro backend:** `254.1 / 330.3 ms` · `10` warnings, `13` anomalies.
 - **35-turn continuous live Hindi / Bhojpuri / Gujarati voice session (`10:34–10:54 UTC`, `aparna_hi_customer`):**
   - **29 uncached non-empty turns perceived TTFA p50/p95:** **`551 / 676 ms`** (`271–384 ms` on cache hits) · **Prism warm:** `96.3 / 155.7 ms` · **105B:** `235.8 / 378.8 ms` · **Saaras v4 STT (`33` calls):** `507 / 861 ms` (`0` errors; 3 turns auto-saved at 28s) · **Audio gaps:** **`0 ms` on 34/34 audio turns** · **0** gender slips, **0** hostile mood responses.
