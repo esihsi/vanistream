@@ -172,3 +172,19 @@ class TelemetryStore:
                 )
         lines.append("")
         return "\n".join(lines)
+
+    def export_bug_bundle(self, *, models: dict[str, str] | None = None) -> dict[str, Any]:
+        """Structured JSON diagnostic bundle for 1-click Sarvam beta bug reporting."""
+        flagged = [
+            e.to_dict()
+            for e in self._events
+            if e.warnings or e.anomalies or e.degraded_reason
+        ]
+        return {
+            "schema": "vanistream.bug_report.v1",
+            "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "models": models or {},
+            "summary": self.summary(),
+            "flagged_count": len(flagged),
+            "flagged_turns": flagged[-50:],
+        }

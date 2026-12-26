@@ -691,8 +691,18 @@ class MockSarvamClient:
         history: list[dict[str, str]] | None = None,
         system_prompt_override: str | None = None,
     ) -> tuple[str, str, float]:
+        from .languages import get_language_spec
+
         await asyncio.sleep(0.11)
         self.last_llm_request_id = f"mock-llm-{uuid.uuid4().hex[:8]}"
+        spec = get_language_spec(language_code)
+        if spec.code != "hi-IN":
+            opener = spec.sample_flash_text
+            if not use_pro_tags:
+                return opener, spec.sample_date_inr, 110.0
+            beat2 = spec.sample_pro_happy if emotion == "happy" else spec.sample_pro_whisper
+            return opener, beat2, 110.0
+
         is_male = speaker_gender == "male"
         if not use_pro_tags:
             opener = (

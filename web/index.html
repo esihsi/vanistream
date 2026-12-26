@@ -256,12 +256,15 @@
               <button type="button" id="newChatBtn" class="btn btn-sm">New Chat</button>
             </span>
           </h2>
-          <div class="mode-row">
+          <div class="mode-row" style="align-items:center;flex-wrap:wrap;gap:6px;">
             <button class="mode-btn active" data-mode="vanistream">VaniStream (Hybrid)</button>
             <button class="mode-btn" data-mode="raw_pro">Raw Pro (Baseline)</button>
             <button class="mode-btn" data-mode="flash_only">Flash Only</button>
+            <select id="langSelect" aria-label="Language" style="margin-left:auto;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:#fff;color:var(--text);font:inherit;font-size:12.5px;">
+              <option value="hi-IN">हिन्दी (hi-IN)</option>
+            </select>
           </div>
-          <textarea id="promptInput" placeholder="Type a Hinglish/Hindi/English prompt or toggle Direct Script for raw emotion tags..."></textarea>
+          <textarea id="promptInput" placeholder="Type a Hinglish/Indic/English prompt or toggle Direct Script for raw emotion tags..."></textarea>
           <div class="presets">
             <button class="chip" data-preset="story">🌙 Suspense story (Pro)</button>
             <button class="chip" data-preset="happy">😄 Funny win + ₹1,250 (Pro)</button>
@@ -287,11 +290,11 @@
 
         <div class="card mt16">
           <h2>
-            <span>2 · Live Latency Waterfall (Perceived vs Backend TTFA)</span>
+            <span>2 · Live Latency Waterfall (STT ▸ Prism ▸ 105B ▸ Flash ▸ Pro Runway)</span>
             <span id="runwayBadge" class="tag">—</span>
           </h2>
           <div class="waterfall" id="waterfall">
-            <div class="muted">Run a turn to inspect Prism, Sarvam 105B, Flash S1 runway, and parallel Pro S2 timing.</div>
+            <div class="muted">Run a turn to inspect STT, Prism, Sarvam 105B, Flash S1 runway duration, and parallel Pro S2 timing.</div>
           </div>
         </div>
 
@@ -348,7 +351,12 @@
         <div class="card mt16">
           <h2>
             <span>Beta Feedback Report</span>
-            <button id="refreshReportBtn" class="btn btn-sm">Refresh</button>
+            <span style="display:flex;gap:4px;flex-wrap:wrap;">
+              <button type="button" id="copyReportBtn" class="btn btn-sm">Copy</button>
+              <button type="button" id="downloadMdBtn" class="btn btn-sm">Export .md</button>
+              <button type="button" id="downloadJsonBtn" class="btn btn-sm">Export .json</button>
+              <button type="button" id="refreshReportBtn" class="btn btn-sm">Refresh</button>
+            </span>
           </h2>
           <pre id="reportBox" class="report">Loading…</pre>
         </div>
@@ -598,6 +606,68 @@
       appendLog("CHAT RESET: conversation memory cleared.");
     });
 
+    let languageCatalog = [];
+    let selectedLang = "hi-IN";
+    let lastSttLatencyMs = null;
+
+    function getActiveLangSpec() {
+      return languageCatalog.find((l) => l.code === selectedLang) || null;
+    }
+
+    async function copyText(txt, btn, idleLabel) {
+      try {
+        await navigator.clipboard.writeText(txt);
+      } catch (_) {
+        const ta = document.createElement("textarea");
+        ta.value = txt;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      if (btn) {
+        btn.textContent = "Copied!";
+        setTimeout(() => { btn.textContent = idleLabel; }, 1300);
+      }
+    }
+
+    function downloadFile(filename, content, mime) {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async function loadLanguages() {
+      try {
+        const r = await fetch("/api/languages");
+        const d = await r.json();
+        languageCatalog = d.languages || [];
+        selectedLang = d.default_language || "hi-IN";
+        const sel = $("langSelect");
+        sel.innerHTML = languageCatalog.map((l) =>
+          `<option value="${esc(l.code)}"${l.code === selectedLang ? " selected" : ""}>${esc(l.native_name)} · ${esc(l.name)} (${esc(l.code)})</option>`
+        ).join("");
+      } catch (_) {}
+    }
+
+    $("langSelect").addEventListener("change", (e) => {
+      selectedLang = e.target.value;
+      const spec = getActiveLangSpec();
+      if (spec) {
+        $("promptInput").value = spec.sample_story;
+        $("directScript").checked = false;
+        appendLog(`LANGUAGE SWITCH → ${spec.code} (${spec.name})`);
+      }
+    });
+
     function setMode(mode) {
       selectedMode = mode;
       document.querySelectorAll(".mode-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
@@ -605,9 +675,22 @@
 
     document.querySelectorAll(".mode-btn").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
     document.querySelectorAll(".chip").forEach((c) => c.addEventListener("click", () => {
-      const p = PRESETS[c.dataset.preset];
-      $("promptInput").value = p.text;
-      $("directScript").checked = p.direct;
+      const key = c.dataset.preset;
+      const spec = getActiveLangSpec();
+      if (spec && key === "story") {
+        $("promptInput").value = spec.sample_story;
+        $("directScript").checked = false;
+      } else if (spec && key === "happy") {
+        $("promptInput").value = spec.sample_happy;
+        $("directScript").checked = false;
+      } else if (spec && key === "factual") {
+        $("promptInput").value = spec.sample_factual;
+        $("directScript").checked = false;
+      } else {
+        const p = PRESETS[key];
+        $("promptInput").value = p.text;
+        $("directScript").checked = p.direct;
+      }
     }));
     $("promptInput").value = PRESETS.story.text;
 
@@ -629,6 +712,18 @@
       const r = await fetch("/api/feedback.md");
       $("reportBox").textContent = await r.text();
     }
+
+    $("copyReportBtn").addEventListener("click", () => {
+      copyText($("reportBox").textContent || "", $("copyReportBtn"), "Copy");
+    });
+    $("downloadMdBtn").addEventListener("click", async () => {
+      const md = await (await fetch("/api/feedback.md")).text();
+      downloadFile("vanistream_sarvam_beta_report.md", md, "text/markdown;charset=utf-8");
+    });
+    $("downloadJsonBtn").addEventListener("click", async () => {
+      const bundle = await (await fetch("/api/bug-report.json")).json();
+      downloadFile("vanistream_sarvam_bug_bundle.json", JSON.stringify(bundle, null, 2), "application/json;charset=utf-8");
+    });
 
     function updateKPIs(summary, cache, breaker) {
       if (summary) {
@@ -652,7 +747,7 @@
         const width = Math.max(2, Math.min(100 - left, (b.dur / denom) * 100));
         return `<div class="wf-row">
           <div class="wf-label">${esc(b.label)}</div>
-          <div class="wf-track"><div class="wf-bar" style="left:${left}%;width:${width}%;background:${esc(b.color)}"></div></div>
+          <div class="wf-track"><div class="wf-bar" style="left:${left}%;width:${width}%;background:${esc(b.color)}" title="${esc(b.label)}: ${Math.round(b.dur)} ms"></div></div>
           <div class="wf-val">${Math.round(b.dur)} ms</div>
         </div>`;
       }).join("");
@@ -689,6 +784,7 @@
       el.className = "seg";
       const safeCodec = /^[a-z0-9]+$/i.test(evt.codec || "wav") ? (evt.codec || "wav") : "wav";
       const src = `data:audio/${safeCodec};base64,${evt.audio_b64}`;
+      const reqId = evt.request_id || "";
       el.innerHTML = `
         <div class="seg-head">
           <div>
@@ -698,13 +794,19 @@
             ${evt.client_fixed ? `<span class="tag cache">CLIENT -1dBTP</span>` : ""}
             ${evt.degraded_reason ? `<span class="tag warn">${esc(evt.degraded_reason)}</span>` : ""}
           </div>
-          <div>TTFA ${Math.round(evt.ttfa_ms)} ms</div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span>TTFA ${Math.round(evt.ttfa_ms)} ms</span>
+            ${reqId ? `<button type="button" class="btn btn-sm seg-copy-req">Copy req</button>` : ""}
+            <a class="btn btn-sm" style="text-decoration:none;" href="${src}" download="${esc(evt.turn_id || "clip")}_${esc(evt.segment || "seg")}.${safeCodec}">WAV</a>
+          </div>
         </div>
         <div>${esc(evt.text)}</div>
-        <div class="muted" style="margin-top:4px">${esc(acStr)} ${evt.request_id ? `· req=${esc(evt.request_id)}` : ""}</div>
+        <div class="muted" style="margin-top:4px">${esc(acStr)} ${reqId ? `· req=${esc(reqId)}` : ""}</div>
         <div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">${warnTags}${anomalies}</div>
         <audio controls src="${src}"></audio>
       `;
+      const copyReqBtn = el.querySelector(".seg-copy-req");
+      if (copyReqBtn) copyReqBtn.addEventListener("click", () => copyText(reqId, copyReqBtn, "Copy req"));
       box.appendChild(el);
     }
 
@@ -730,6 +832,11 @@
       let pendingReply = "";
       let turnFailedOrCancelled = false;
       let cursor = 0;
+      if (lastSttLatencyMs != null) {
+        wfBars.push({ label: "Saaras v4 STT", start: 0, dur: lastSttLatencyMs, color: "#0d9488" });
+        cursor = lastSttLatencyMs;
+        lastSttLatencyMs = null;
+      }
 
       try {
         const res = await fetch("/api/synthesize/stream", {
@@ -738,6 +845,7 @@
           body: JSON.stringify({
             text,
             mode: selectedMode,
+            language_code: selectedLang,
             direct_script: useDirect,
             sanitize_tags: $("sanitizeTags").checked,
             history: useDirect ? [] : chatHistory.slice(-MAX_HISTORY_MESSAGES),
@@ -841,11 +949,19 @@
               wfBars.push({
                 label: evt.segment,
                 start: cursor,
-                dur: evt.ttfa_ms || 1,  // time to first byte
+                dur: evt.ttfa_ms || 1,
                 color: evt.cache_hit ? "#059669" : (isPro ? "#d97706" : "#0891b2"),
               });
+              if (evt.segment === "flash_opener" && ac.duration_sec > 0) {
+                wfBars.push({
+                  label: "Flash S1 Runway",
+                  start: cursor + (evt.ttfa_ms || 1),
+                  dur: Math.round(ac.duration_sec * 1000),
+                  color: "#99f6e4",
+                });
+              }
               const maxEnd = Math.max(...wfBars.map((b) => b.start + b.dur));
-              renderWaterfall(wfBars, maxEnd * 1.08);
+              renderWaterfall(wfBars, maxEnd * 1.06);
               if (evt.runway_margin_ms != null) {
                 $("runwayBadge").textContent = `runway: ${evt.runway_margin_ms >= 0 ? "+" : ""}${Math.round(evt.runway_margin_ms)} ms`;
                 $("runwayBadge").className = "tag " + (evt.runway_margin_ms >= 0 ? "cache" : "warn");
@@ -956,9 +1072,11 @@
         mediaRecorder.onstop = async () => {
           stopMicTimer();
           stream.getTracks().forEach((t) => t.stop());
-          const blob = new Blob(recChunks, { type: "audio/wav" });
+          const recMime = (mediaRecorder && mediaRecorder.mimeType) || (recChunks[0] && recChunks[0].type) || "audio/webm";
+          const ext = recMime.includes("mp4") ? "mp4" : (recMime.includes("ogg") ? "ogg" : (recMime.includes("wav") ? "wav" : "webm"));
+          const blob = new Blob(recChunks, { type: recMime });
           const fd = new FormData();
-          fd.append("file", blob, "mic.wav");
+          fd.append("file", blob, `mic.${ext}`);
           $("statusLine").textContent = "Transcribing via Saaras v4…";
           const r = await fetch("/api/transcribe", { method: "POST", body: fd });
           if (!r.ok) {
@@ -969,6 +1087,7 @@
           }
           const d = await r.json();
           if (d.transcript) {
+            lastSttLatencyMs = d.latency_ms || null;
             $("promptInput").value = d.transcript;
             $("statusLine").textContent = `Saaras v4 (${d.language_code}) · ${Math.round(d.latency_ms)} ms`;
             appendLog(`STT (${d.language_code} ${Math.round(d.latency_ms)}ms req=${d.request_id || "—"}): ${d.transcript}`);
@@ -997,6 +1116,7 @@
     });
 
     (async () => {
+      await loadLanguages();
       await refreshHealth();
       const t = await (await fetch("/api/telemetry")).json();
       updateKPIs(t.summary, t.cache, t.breaker);

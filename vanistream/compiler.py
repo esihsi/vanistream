@@ -53,24 +53,11 @@ MONTH_NAMES = {
     12: "December",
 }
 
-# Fast local entity dictionary (extended as you discover mispronounced words).
+from .languages import LANGUAGE_BY_CODE
+
+# Fast local entity dictionary derived from the 10-language catalog (+ en-IN).
 DEFAULT_ENTITY_SCRIPT_MAP: dict[str, dict[str, str]] = {
-    "hi-IN": {
-        "Varanasi": "वाराणसी",
-        "Bengaluru": "बेंगलुरु",
-        "Bangalore": "बैंगलोर",
-        "Mumbai": "मुंबई",
-        "Delhi": "दिल्ली",
-        "Kolkata": "कोलकाता",
-        "Chennai": "चेन्नई",
-        "Hyderabad": "हैदराबाद",
-        "Jaipur": "जयपुर",
-        "Ayodhya": "अयोध्या",
-        "Ganga": "गंगा",
-        "Sarvam": "सर्वम",
-        "Diwali": "दिवाली",
-        "Holi": "होली",
-    }
+    code: spec.entity_map for code, spec in LANGUAGE_BY_CODE.items() if spec.entity_map
 }
 
 SUPPORTED_CODECS = frozenset({"wav", "mp3", "aac", "flac", "linear16", "mulaw", "alaw", "opus"})
@@ -113,6 +100,8 @@ def normalize_text(
     text: str,
     language_code: str = "hi-IN",
     transliterate_entities: bool = True,
+    *,
+    localized_currency: bool = False,
 ) -> tuple[str, list[str]]:
     """Apply fast deterministic normalization without calling an LLM."""
     changes: list[str] = []
@@ -132,10 +121,13 @@ def normalize_text(
 
     out = DATE_SLASH_RE.sub(_replace_date, out)
 
-    # Expand INR amounts (e.g., ₹1,250 -> 1250 rupees)
+    # Expand INR amounts (default 'rupees' keeps existing tests stable; localized_currency uses native script)
+    spec = LANGUAGE_BY_CODE.get(language_code)
+    currency_word = spec.currency_word if (localized_currency and spec) else "rupees"
+
     def _replace_rupee(match: re.Match[str]) -> str:
         amount = match.group(1).replace(",", "")
-        replacement = f"{amount} rupees"
+        replacement = f"{amount} {currency_word}"
         changes.append(f"currency:{match.group(0)}->{replacement}")
         return replacement
 

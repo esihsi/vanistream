@@ -1,0 +1,98 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from vanistream.compiler import normalize_text
+from vanistream.config import Settings
+from vanistream.languages import INDIC_LANGUAGE_CODES, SUPPORTED_LANGUAGES, normalize_language_code
+from vanistream.server import create_app
+
+
+def test_10_indic_languages_and_odia_alias():
+    assert len(INDIC_LANGUAGE_CODES) == 10
+    assert len(SUPPORTED_LANGUAGES) == 11
+    assert "od-IN" in INDIC_LANGUAGE_CODES
+    assert normalize_language_code("or-IN") == "od-IN"
+    assert normalize_language_code("ta-in") == "ta-IN"
+    with pytest.raises(ValueError, match="Unsupported language_code"):
+        normalize_language_code("xx-ZZ")
+
+
+def test_localized_currency_and_entity_normalization():
+    hi, _ = normalize_text("On 3/11 in Varanasi ₹1,250", language_code="hi-IN", localized_currency=True)
+    assert "वाराणसी" in hi and "1250 रुपये" in hi
+
+    bn, _ = normalize_text("On 3/11 in Kolkata ₹1,250", language_code="bn-IN", localized_currency=True)
+    assert "কলকাতা" in bn and "1250 টাকা" in bn
+
+    ta, _ = normalize_text("On 3/11 in Chennai ₹1,250", language_code="ta-IN", localized_currency=True)
+    assert "சென்னை" in ta and "1250 ரூபாய்" in ta
+
+    od, _ = normalize_text("On 3/11 in Kolkata ₹1,250", language_code="od-IN", localized_currency=True)
+    assert "କୋଲକାତା" in od and "1250 ଟଙ୍କା" in od
+
+
+def test_languages_api_odia_alias_and_bug_report_bundle(tmp_path):
+    settings = Settings(
+        mode="mock",
+        cache_dir=tmp_path / "cache",
+        telemetry_file=tmp_path / "cache" / "telemetry.jsonl",
+    )
+    client = TestClient(create_app(settings))
+
+    h = client.get("/api/health").json()
+    assert len(h["supported_languages"]) == 11
+    assert "od-IN" in h["supported_languages"]
+
+    langs = client.get("/api/languages")
+    assert langs.status_code == 200
+    assert len(langs.json()["languages"]) == 11
+
+    # Reject unknown language codes
+    bad = client.post("/api/synthesize/stream", json={"text": "hello", "language_code": "xx-ZZ"})
+    assert bad.status_code == 422
+
+    # Accept or-IN alias and normalize to od-IN cleanly
+    ok = client.post(
+        "/api/synthesize/stream",
+        json={"text": "<whisper>test</whisper>", "language_code": "or-IN", "direct_script": True},
+    )
+    assert ok.status_code == 200
+    assert "data: " in ok.text
+
+    bundle = client.get("/api/bug-report.json")
+    assert bundle.status_code == 200
+    data = bundle.json()
+    assert data["schema"] == "vanistream.bug_report.v1"
+    assert data["summary"]["total_turns"] >= 1
+    assert "pro" in data["models"]
+
+
+def test_multilang_probe_dry_run(tmp_path):
+    out_dir = tmp_path / "probe"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "scripts/multilang_probe.py",
+            "--dry-run",
+            "--languages",
+            "hi-IN,bn-IN,ta-IN,or-IN",
+            "--out-dir",
+            str(out_dir),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "od-IN" in proc.stdout
+    results_file = next(out_dir.rglob("results.json"))
+    report_file = next(out_dir.rglob("report.md"))
+    payload = json.loads(results_file.read_text(encoding="utf-8"))
+    assert payload["meta"]["languages"] == ["hi-IN", "bn-IN", "ta-IN", "od-IN"]
+    assert payload["meta"]["errors"] == 0
+    assert len(payload["rows"]) == 12  # 4 languages * 3 cases
+    assert "10-Language Bulbul v4 Probe Report" in report_file.read_text(encoding="utf-8")

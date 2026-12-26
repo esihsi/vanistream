@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from pydantic import BaseModel, Field, field_validator
 
 from .config import Settings
+from .languages import SUPPORTED_LANGUAGES, list_languages_payload, normalize_language_code
 from .orchestrator import TurnRequest, VaniStreamOrchestrator
 from .sarvam_client import MockSarvamClient
 from .security import TURN_ID_RE, SlidingWindowRateLimiter, verify_bearer_token
@@ -51,6 +52,13 @@ class SynthesizePayload(BaseModel):
         if not stripped:
             raise ValueError("text must not be empty or whitespace only")
         return stripped
+
+    @field_validator("language_code")
+    @classmethod
+    def _validate_language(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return normalize_language_code(value)
 
     @field_validator("history")
     @classmethod
@@ -218,6 +226,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 "flash": cfg.flash_speaker,
                 "pro": cfg.pro_speaker,
             },
+            "default_language": cfg.default_language,
+            "supported_languages": [s.code for s in SUPPORTED_LANGUAGES],
             "limits": {
                 "rate_limit_rpm": cfg.rate_limit_rpm,
                 "max_upload_bytes": cfg.max_upload_bytes,
@@ -337,9 +347,27 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "events": orch.telemetry.list_events(limit=clamped),
         }
 
+    @application.get("/api/languages")
+    async def languages() -> dict[str, Any]:
+        return {
+            "default_language": cfg.default_language,
+            "languages": list_languages_payload(),
+        }
+
     @application.get("/api/feedback.md", response_class=PlainTextResponse, dependencies=[Depends(require_auth)])
     async def feedback_markdown() -> str:
         return orch.telemetry.export_feedback_markdown()
+
+    @application.get("/api/bug-report.json", dependencies=[Depends(require_auth)])
+    async def bug_report_json() -> dict[str, Any]:
+        models = {
+            "flash": cfg.flash_model,
+            "pro": cfg.pro_model,
+            "llm": cfg.llm_model,
+            "prism": cfg.prism_model,
+            "stt": cfg.stt_model,
+        }
+        return orch.telemetry.export_bug_bundle(models=models)
 
     return application
 
