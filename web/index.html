@@ -6,17 +6,17 @@
   <title>VaniStream — Flash-to-Pro Hybrid Expressive TTS Runtime</title>
   <style>
     :root {
-      --bg: #0b0f14;
-      --panel: #121821;
-      --panel-2: #171f2b;
-      --border: #253042;
-      --text: #e6edf3;
-      --muted: #8b9bb4;
-      --flash: #22d3ee;
-      --pro: #f59e0b;
-      --prism: #a78bfa;
-      --ok: #10b981;
-      --danger: #ef4444;
+      --bg: #ffffff;
+      --panel: #ffffff;
+      --panel-2: #f9fafb;
+      --border: #e5e7eb;
+      --text: #111827;
+      --muted: #6b7280;
+      --flash: #0e7490;
+      --pro: #b45309;
+      --prism: #6d28d9;
+      --ok: #047857;
+      --danger: #b91c1c;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
@@ -46,8 +46,8 @@
     .brand { display: flex; align-items: center; gap: 12px; }
     .brand-mark {
       width: 34px; height: 34px; border-radius: 9px;
-      background: linear-gradient(135deg, var(--flash), var(--pro));
-      display: grid; place-items: center; font-weight: 800; color: #0b0f14;
+      background: #111827;
+      display: grid; place-items: center; font-weight: 800; color: #ffffff;
       font-size: 16px;
     }
     h1 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
@@ -59,12 +59,12 @@
       padding: 4px 10px;
       border-radius: 999px;
       border: 1px solid var(--border);
-      background: var(--panel);
+      background: var(--panel-2);
       color: var(--muted);
     }
-    .badge.live { color: var(--ok); border-color: rgba(16,185,129,0.4); }
-    .badge.mock { color: var(--pro); border-color: rgba(245,158,11,0.4); }
-    .badge.open { color: var(--danger); border-color: rgba(239,68,68,0.5); }
+    .badge.live { color: var(--ok); border-color: #a7f3d0; background: #ecfdf5; }
+    .badge.mock { color: var(--pro); border-color: #fde68a; background: #fffbeb; }
+    .badge.open { color: var(--danger); border-color: #fecaca; background: #fef2f2; }
     .grid {
       display: grid;
       grid-template-columns: 1.25fr 0.75fr;
@@ -99,25 +99,26 @@
       padding: 9px 12px;
       border-radius: 8px;
       border: 1px solid var(--border);
-      background: var(--panel-2);
+      background: var(--panel);
       color: var(--muted);
       font-weight: 600;
       font-size: 13px;
       cursor: pointer;
     }
     .mode-btn.active {
-      color: var(--text);
+      color: var(--flash);
       border-color: var(--flash);
-      background: rgba(34,211,238,0.1);
+      background: #ecfeff;
     }
     .mode-btn[data-mode="raw_pro"].active {
+      color: var(--pro);
       border-color: var(--pro);
-      background: rgba(245,158,11,0.1);
+      background: #fffbeb;
     }
     textarea {
       width: 100%;
       min-height: 88px;
-      background: #0d1219;
+      background: var(--panel-2);
       border: 1px solid var(--border);
       border-radius: 8px;
       color: var(--text);
@@ -126,7 +127,7 @@
       font-size: 14px;
       resize: vertical;
     }
-    textarea:focus { outline: none; border-color: var(--flash); }
+    textarea:focus { outline: none; border-color: #111827; background: #ffffff; }
     .presets {
       display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px;
     }
@@ -136,10 +137,10 @@
       border-radius: 6px;
       background: var(--panel-2);
       border: 1px solid var(--border);
-      color: var(--muted);
+      color: #374151;
       cursor: pointer;
     }
-    .chip:hover { color: var(--text); border-color: #3b4b65; }
+    .chip:hover { color: var(--text); border-color: #9ca3af; background: #f3f4f6; }
     .actions {
       display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
     }
@@ -147,22 +148,24 @@
       padding: 9px 15px;
       border-radius: 8px;
       border: 1px solid var(--border);
-      background: var(--panel-2);
+      background: var(--panel);
       color: var(--text);
       font-weight: 600;
       font-size: 13px;
       cursor: pointer;
     }
+    .btn:hover:not(:disabled) { background: var(--panel-2); }
     .btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .btn-primary {
-      background: linear-gradient(135deg, #06b6d4, #0891b2);
-      border-color: transparent;
-      color: #06131a;
+      background: #111827;
+      border-color: #111827;
+      color: #ffffff;
     }
+    .btn-primary:hover:not(:disabled) { background: #1f2937; }
     .btn-danger {
-      background: rgba(239,68,68,0.14);
-      border-color: rgba(239,68,68,0.5);
-      color: #fca5a5;
+      background: #fef2f2;
+      border-color: #fecaca;
+      color: var(--danger);
     }
     .btn-sm { padding: 5px 10px; font-size: 12px; }
     label.inline {
@@ -174,7 +177,7 @@
     .wf-row { display: grid; grid-template-columns: 150px 1fr 78px; gap: 10px; align-items: center; }
     .wf-label { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .wf-track {
-      height: 22px; background: #0d1219; border: 1px solid var(--border);
+      height: 22px; background: #f3f4f6; border: 1px solid var(--border);
       border-radius: 6px; position: relative; overflow: hidden;
     }
     .wf-bar {
@@ -195,7 +198,7 @@
     .kpi-value { font-family: var(--mono); font-size: 19px; font-weight: 700; margin-top: 2px; }
     .prob-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; }
     .prob-bar span:first-child { width: 72px; color: var(--muted); font-family: var(--mono); }
-    .prob-track { flex: 1; height: 8px; background: #0d1219; border-radius: 99px; overflow: hidden; }
+    .prob-track { flex: 1; height: 8px; background: #f3f4f6; border-radius: 99px; overflow: hidden; }
     .prob-fill { height: 100%; background: var(--prism); }
     .prob-bar span:last-child { width: 42px; text-align: right; font-family: var(--mono); }
     .segment-list { display: flex; flex-direction: column; gap: 10px; }
@@ -209,16 +212,16 @@
     }
     .tag {
       padding: 2px 7px; border-radius: 4px; font-size: 11px; font-family: var(--mono);
-      background: rgba(255,255,255,0.06);
+      background: #f3f4f6; color: #374151;
     }
-    .tag.flash { color: var(--flash); background: rgba(34,211,238,0.12); }
-    .tag.pro { color: var(--pro); background: rgba(245,158,11,0.12); }
-    .tag.warn { color: #fca5a5; background: rgba(239,68,68,0.16); }
-    .tag.cache { color: var(--ok); background: rgba(16,185,129,0.14); }
+    .tag.flash { color: var(--flash); background: #ecfeff; }
+    .tag.pro { color: var(--pro); background: #fffbeb; }
+    .tag.warn { color: var(--danger); background: #fef2f2; }
+    .tag.cache { color: var(--ok); background: #ecfdf5; }
     audio { width: 100%; height: 32px; margin-top: 6px; }
     pre.report {
-      background: #0d1219; border: 1px solid var(--border); border-radius: 8px;
-      padding: 12px; font-family: var(--mono); font-size: 12px;
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px; font-family: var(--mono); font-size: 12px; color: var(--text);
       overflow-x: auto; white-space: pre-wrap; max-height: 280px; margin: 0;
     }
     .mt16 { margin-top: 16px; }
@@ -690,7 +693,7 @@
               $("statusLine").textContent = `Turn ${evt.turn_id} started (${evt.mode})…`;
             } else if (evt.event === "prism_decision") {
               renderPrism(evt);
-              wfBars.push({ label: "Sarvam Prism", start: cursor, dur: evt.latency_ms || 45, color: "#a78bfa" });
+              wfBars.push({ label: "Sarvam Prism", start: cursor, dur: evt.latency_ms || 45, color: "#7c3aed" });
               cursor += evt.latency_ms || 45;
               renderWaterfall(wfBars, cursor + 300);
             } else if (evt.event === "script_compiled") {
@@ -701,7 +704,7 @@
                 $("statusLine").textContent = `Tag lint: ${evt.nested_tag_conflicts.length} conflict(s) ${san}`;
               }
               if (evt.llm_latency_ms > 0) {
-                wfBars.push({ label: "Sarvam 105B", start: cursor, dur: evt.llm_latency_ms, color: "#60a5fa" });
+                wfBars.push({ label: "Sarvam 105B", start: cursor, dur: evt.llm_latency_ms, color: "#2563eb" });
                 cursor += evt.llm_latency_ms;
                 renderWaterfall(wfBars, cursor + 300);
               }
@@ -714,7 +717,7 @@
                 label: evt.segment,
                 start: cursor,
                 dur: evt.ttfa_ms || 1,  // time to first byte
-                color: evt.cache_hit ? "#10b981" : (isPro ? "#f59e0b" : "#22d3ee"),
+                color: evt.cache_hit ? "#059669" : (isPro ? "#d97706" : "#0891b2"),
               });
               const maxEnd = Math.max(...wfBars.map((b) => b.start + b.dur));
               renderWaterfall(wfBars, maxEnd * 1.08);
