@@ -184,6 +184,8 @@ class SarvamClient:
             headers={"api-subscription-key": settings.sarvam_api_key},
             timeout=httpx.Timeout(settings.pro_timeout_sec, connect=10.0),
         )
+        self.last_prism_request_id: str | None = None
+        self.last_llm_request_id: str | None = None
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -242,6 +244,7 @@ class SarvamClient:
                 request_id=_extract_request_id(resp.headers),
             )
         data = resp.json()
+        self.last_prism_request_id = _extract_request_id(resp.headers, data)
         answers = data.get("answers", {})
         noul = float(answers.get("needs_pro_acting", {}).get("noul", 0.5))
         emo_block = answers.get("emotion_profile", {})
@@ -264,6 +267,8 @@ class SarvamClient:
         language_code: str,
         use_pro_tags: bool,
         speaker_gender: str | None = None,
+        history: list[dict[str, str]] | None = None,
+        system_prompt_override: str | None = None,
     ) -> tuple[str, str, float]:
         """Use Sarvam 105B Conversations to return (opener_sentence, expressive_beat, latency_ms)."""
         tag_instruction = (
@@ -274,7 +279,7 @@ class SarvamClient:
             else "Write 'beat2' (under 240 chars) in a natural, crisp tone with NO emotion tags."
         )
         gender_rule = _gender_prompt_rule(speaker_gender)
-        system_prompt = (
+        system_prompt = system_prompt_override or (
             "You are VaniStream, a real-time Indian voice director & conversational partner. "
             f"{gender_rule}"
             f"Respond in natural code-mixed style matching language_code='{language_code}' "
@@ -284,12 +289,13 @@ class SarvamClient:
             "so the second expressive audio chunk has runway to load. "
             f"Target tone: {emotion}. {tag_instruction}"
         )
+        messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        if history:
+            messages.extend(history)
+        messages.append({"role": "user", "content": user_text})
         payload = {
             "model": self.settings.llm_model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_text},
-            ],
+            "messages": messages,
             "temperature": 0.65,
             "max_tokens": 350,
             "response_format": {"type": "json_object"},
@@ -304,6 +310,7 @@ class SarvamClient:
                 request_id=_extract_request_id(resp.headers),
             )
         data = resp.json()
+        self.last_llm_request_id = _extract_request_id(resp.headers, data)
         content = data["choices"][0]["message"]["content"]
         try:
             parsed = json.loads(content)
@@ -555,12 +562,15 @@ class MockSarvamClient:
         self.simulated_flash_ttfa_ms: float = 240.0
         self.inject_429_once: bool = False
         self.stream_calls_cancelled: int = 0
+        self.last_prism_request_id: str | None = None
+        self.last_llm_request_id: str | None = None
 
     async def aclose(self) -> None:
         return None
 
     async def decide_routing(self, text: str) -> PrismDecision:
         await asyncio.sleep(0.045)  # ~45ms realistic Prism latency
+        self.last_prism_request_id = f"mock-prism-{uuid.uuid4().hex[:8]}"
         lower = text.lower()
         dramatic_markers = [
             "story", "कहानी", "whisper", "laugh", "scam", "dar", "डर",
@@ -605,8 +615,11 @@ class MockSarvamClient:
         language_code: str,
         use_pro_tags: bool,
         speaker_gender: str | None = None,
+        history: list[dict[str, str]] | None = None,
+        system_prompt_override: str | None = None,
     ) -> tuple[str, str, float]:
         await asyncio.sleep(0.11)
+        self.last_llm_request_id = f"mock-llm-{uuid.uuid4().hex[:8]}"
         is_male = speaker_gender == "male"
         if not use_pro_tags:
             opener = (

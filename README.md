@@ -162,6 +162,7 @@ vanistream/
 │   └── server.py           # FastAPI SSE server
 ├── scripts/
 │   ├── eval_suite.py       # 5-suite live & dry-run eval harness + report
+│   ├── nobroker_conversation.py # Multi-mood NoBroker call runner + full beta logs
 │   ├── smoke_test.py       # Hour-1 /stream + TTFA + seam verifier
 │   ├── emotion_probe.py    # Emotion isolation vs stacking probe
 │   ├── diagnose_loudness.py # Windowed RMS drift profiler
