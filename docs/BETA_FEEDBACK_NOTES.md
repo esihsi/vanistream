@@ -256,6 +256,9 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
     - `e569d3232f` (`happy`): `20261225_0677587d-9db0-4faa-9fe2-2d7b7478f173`
     - `2c33b0e8bf` (`happy, shout`): `20261225_f9817049-24ea-4696-a116-b8e2cd0a4b6a`
 - **Other flagged turns captured in UI log:** `5f6690cdd1`, `8080b8dd90` (incl. `'</whisper>' was repeated 3 times; merged into one` + `too_slow_possible_babble_or_silence`), `509ae2cc06`, `c7c567387e` (`too_slow_possible_babble_or_silence`).
+- **Update (`2026-12-26 08:43:32 UTC`, 84 turns):** `vanistream`: `76`, `raw_pro`: `4` · TTFA p50/p95 `604.3 / 953.5 ms` vs Raw Pro `733.8 / 789.3 ms` · Pro backend p50/p95 `254.1 / 330.3 ms` · `10` warnings, `13` anomalies.
+  - New silent `peak_clipping` turn `9dd33a25a7` (`happy, LAUGH`, `stream`): `20261226_4adac65d-53b6-4fcc-8985-dacc445950af`, `20261226_ca837b41-8a7e-4049-a722-f86bd83b7149`, `20261226_84230642-6fe4-4141-b2f1-0991e09f199c`.
+
 
 
 
