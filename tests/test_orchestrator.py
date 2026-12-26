@@ -243,6 +243,8 @@ async def test_deescalation_tone_and_multiturn_history_forwarding(tmp_path):
     msgs = captured["payload"]["messages"]
     assert "never sound angry" in msgs[0]["content"]
     assert "Do NOT use <angry> or <shout>" in msgs[0]["content"]
+    assert "NEVER address the user back as 'वाणी जी'" in msgs[0]["content"]
+    assert "NEVER start with boilerplate like 'जी बिल्कुल'" in msgs[0]["content"]
     assert msgs[1] == {"role": "user", "content": "अंताक्षरी खेलो"}
     assert all(m["role"] != "system" for m in msgs[1:])
 

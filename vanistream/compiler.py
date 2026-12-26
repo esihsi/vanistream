@@ -27,7 +27,7 @@ TAG_PATTERN = re.compile(r"</?([a-zA-Z_]+)>|\[([A-Z_]+)\]")
 SENTENCE_SPLIT_RE = re.compile(r"([.!?।](?:</[a-zA-Z_]+>)?)\s+")
 NON_BREAKING_ABBRS = frozenset(
     {
-        "डॉ", "प्रो", "पं", "स्व", "सं",
+        "डॉ", "श्री", "प्रो", "पं", "स्व", "सं",
         "dr", "mr", "mrs", "ms", "prof", "pt", "smt", "shri", "sri",
         "jr", "sr", "rev", "hon", "rs", "sq", "vs", "eg", "ie", "st",
     }

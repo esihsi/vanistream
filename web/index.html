@@ -511,7 +511,7 @@
       const bytes = b64ToBytes(evt.pcm_b64);
       const pcm = new DataView(bytes.buffer);
       const ch = evt.channels;
-      const data = new Float32Array(bytes.length / (2 * ch));
+      const data = new Float32Array(Math.floor(bytes.length / (2 * ch)));
       for (let i = 0; i < data.length; i++) data[i] = pcm.getInt16(i * 2 * ch, true) / 32768; // first channel
       const gen = playGen;
       playChain = playChain.then(() => {
@@ -809,9 +809,11 @@
             } else if (evt.event === "audio_chunk") {
               if (!firstChunkLogged.has(evt.segment)) {
                 firstChunkLogged.add(evt.segment);
-                const approxBytes = evt.pcm_b64 ? Math.floor((evt.pcm_b64.length * 3) / 4) : 0;
+                const b64 = evt.pcm_b64 || "";
+                const pad = b64.endsWith("==") ? 2 : (b64.endsWith("=") ? 1 : 0);
+                const exactBytes = b64 ? ((b64.length * 3) >> 2) - pad : 0;
                 appendLog(
-                  `  STREAM [${evt.segment}] first_pcm bytes=${approxBytes} sr=${evt.sample_rate} ` +
+                  `  STREAM [${evt.segment}] first_pcm bytes=${exactBytes} sr=${evt.sample_rate} ` +
                   `model=${evt.model} emotion=${evt.target_emotion || "neutral"}`
                 );
               }
