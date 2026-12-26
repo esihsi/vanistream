@@ -295,6 +295,17 @@
             <div class="muted">Audio segments and x-tts-warnings telemetry will appear here.</div>
           </div>
         </div>
+
+        <div class="card mt16">
+          <h2>
+            <span>4 · Live Event Logs</span>
+            <span style="display:flex;gap:6px;">
+              <button type="button" id="copyLogsBtn" class="btn btn-sm">Copy Logs</button>
+              <button type="button" id="clearLogsBtn" class="btn btn-sm">Clear</button>
+            </span>
+          </h2>
+          <pre id="liveLogBox" class="report" style="max-height:240px;font-size:11.5px;line-height:1.5;">Ready. Run a turn to stream Prism, 105B, TTS, DSP, and request_id logs live.</pre>
+        </div>
       </div>
 
       <div>
@@ -530,6 +541,42 @@
     }
 
     const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    const liveLogs = [];
+    const MAX_LOG_LINES = 500;
+
+    function appendLog(line) {
+      const d = new Date();
+      const ts = d.toISOString().slice(11, 23);
+      liveLogs.push(`[${ts}] ${line}`);
+      if (liveLogs.length > MAX_LOG_LINES) liveLogs.splice(0, liveLogs.length - MAX_LOG_LINES);
+      const box = $("liveLogBox");
+      box.textContent = liveLogs.join("\n");
+      box.scrollTop = box.scrollHeight;
+    }
+
+    $("copyLogsBtn").addEventListener("click", async () => {
+      const txt = liveLogs.length ? liveLogs.join("\n") : $("liveLogBox").textContent;
+      try {
+        await navigator.clipboard.writeText(txt);
+      } catch (_) {
+        const ta = document.createElement("textarea");
+        ta.value = txt;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      const btn = $("copyLogsBtn");
+      btn.textContent = "Copied!";
+      setTimeout(() => { btn.textContent = "Copy Logs"; }, 1400);
+    });
+
+    $("clearLogsBtn").addEventListener("click", () => {
+      liveLogs.length = 0;
+      $("liveLogBox").textContent = "Logs cleared.";
+    });
 
     function setMode(mode) {
       selectedMode = mode;
@@ -658,6 +705,7 @@
       $("statusLine").textContent = "Connecting SSE stream…";
 
       const wfBars = [];
+      const firstChunkLogged = new Set();
       let cursor = 0;
 
       try {
@@ -693,17 +741,38 @@
             if (evt.event === "turn_started") {
               activeTurnId = evt.turn_id;
               $("statusLine").textContent = `Turn ${evt.turn_id} started (${evt.mode})…`;
+              appendLog(`----------------------------------------------------------------`);
+              appendLog(`TURN ${evt.turn_id} START | mode=${evt.mode} live=${evt.live_api} breaker=${evt.breaker}`);
+              appendLog(`  INPUT: ${text}`);
             } else if (evt.event === "prism_decision") {
               renderPrism(evt);
+              appendLog(
+                `  PRISM: route=${evt.route} (reason=${evt.route_reason || "—"} noul=${evt.noul_route || "—"} prob=${evt.pro_probability}) ` +
+                `emotion=${evt.emotion} score=${evt.acting_score} latency=${evt.latency_ms}ms` +
+                (evt.degraded_reason ? ` degraded=${evt.degraded_reason}` : "")
+              );
               wfBars.push({ label: "Sarvam Prism", start: cursor, dur: evt.latency_ms || 45, color: "#7c3aed" });
               cursor += evt.latency_ms || 45;
               renderWaterfall(wfBars, cursor + 300);
             } else if (evt.event === "script_compiled") {
+              if (evt.llm_latency_ms > 0) {
+                appendLog(`  105B (${evt.llm_latency_ms}ms) opener=${evt.flash_opener || ""}`);
+                if (evt.pro_beats && evt.pro_beats.length) {
+                  appendLog(`  105B pro_beats=${JSON.stringify(evt.pro_beats)}`);
+                }
+              }
+              if (evt.normalizations && evt.normalizations.length) {
+                appendLog(`  COMPILE normalizations=${JSON.stringify(evt.normalizations)}`);
+              }
+              if (evt.unknown_tags && evt.unknown_tags.length) {
+                appendLog(`  WARN unknown_tags=${JSON.stringify(evt.unknown_tags)}`);
+              }
               if (evt.nested_tag_conflicts && evt.nested_tag_conflicts.length) {
                 const san = evt.sanitized_to && evt.sanitized_to.length
                   ? `→ flattened to <${evt.sanitized_to.join(", ")}>`
                   : "(sent raw)";
                 $("statusLine").textContent = `Tag lint: ${evt.nested_tag_conflicts.length} conflict(s) ${san}`;
+                appendLog(`  TAG_LINT conflicts=${JSON.stringify(evt.nested_tag_conflicts)} ${san}`);
               }
               if (evt.llm_latency_ms > 0) {
                 wfBars.push({ label: "Sarvam 105B", start: cursor, dur: evt.llm_latency_ms, color: "#2563eb" });
@@ -711,9 +780,30 @@
                 renderWaterfall(wfBars, cursor + 300);
               }
             } else if (evt.event === "audio_chunk") {
+              if (!firstChunkLogged.has(evt.segment)) {
+                firstChunkLogged.add(evt.segment);
+                const approxBytes = evt.pcm_b64 ? Math.floor((evt.pcm_b64.length * 3) / 4) : 0;
+                appendLog(
+                  `  STREAM [${evt.segment}] first_pcm bytes=${approxBytes} sr=${evt.sample_rate} ` +
+                  `model=${evt.model} emotion=${evt.target_emotion || "neutral"}`
+                );
+              }
               enqueueChunk(evt);
             } else if (evt.event === "audio_segment") {
               appendSegment(evt);
+              const ac = evt.acoustic || {};
+              const peakDb = ac.peak_amplitude > 0 ? (20 * Math.log10(Math.max(ac.peak_amplitude, 1e-6))).toFixed(1) : "—";
+              appendLog(
+                `  TTS [${evt.segment}] model=${evt.model} (${evt.transport}` +
+                `${evt.cache_hit ? ",cache" : ""}${evt.client_fixed ? ",client_-1dBTP" : ""}) ` +
+                `ttfa=${Math.round(evt.ttfa_ms)}ms first_byte=${Math.round(evt.first_byte_ms || evt.ttfa_ms)}ms total=${Math.round(evt.total_ms || 0)}ms ` +
+                `dur=${ac.duration_sec ?? "—"}s rms=${ac.rms_dbfs ?? "—"}dB peak=${peakDb}dB clip=${ac.clipped_samples ?? 0} ` +
+                `ch/s=${ac.chars_per_sec ?? "—"} chunks=${evt.chunk_count ?? 1}` +
+                (evt.runway_margin_ms != null ? ` runway=${evt.runway_margin_ms >= 0 ? "+" : ""}${Math.round(evt.runway_margin_ms)}ms` : "") +
+                ` warn=${JSON.stringify(evt.warnings || [])} anomalies=${JSON.stringify(ac.anomalies || [])}` +
+                ` req=${evt.request_id || "—"}`
+              );
+              appendLog(`    TEXT: ${evt.text}`);
               const isPro = evt.model && evt.model.includes("pro");
               wfBars.push({
                 label: evt.segment,
@@ -728,16 +818,25 @@
                 $("runwayBadge").className = "tag " + (evt.runway_margin_ms >= 0 ? "cache" : "warn");
               }
               enqueueAudio(evt);
+            } else if (evt.event === "warning") {
+              appendLog(`  WARN [${evt.stage || "runtime"}]: ${evt.message}`);
             } else if (evt.event === "turn_cancelled") {
               $("statusLine").textContent = `Turn ${evt.turn_id} cancelled upstream (barge-in).`;
+              appendLog(`  CANCELLED turn=${evt.turn_id}`);
             } else if (evt.event === "error") {
               $("statusLine").textContent = `Error: ${evt.message}`;
+              appendLog(`  ERROR: ${evt.message}`);
             } else if (evt.event === "turn_complete") {
               const g = playGen;
               playChain = playChain.then(() => { if (g === playGen) flushHeld(); });
               updateKPIs(evt.summary, evt.cache, evt.breaker);
               $("statusLine").textContent =
                 `Done · first audio=${Math.round(evt.telemetry.perceived_ttfa_ms)} ms · gaps=${Math.round(gapMs)} ms · total=${Math.round(evt.telemetry.total_turn_ms)} ms`;
+              appendLog(
+                `TURN ${evt.turn_id} DONE | perceived_ttfa=${Math.round(evt.telemetry.perceived_ttfa_ms)}ms ` +
+                `total=${Math.round(evt.telemetry.total_turn_ms)}ms gaps=${Math.round(gapMs)}ms ` +
+                `cache_hit_rate=${Math.round((evt.cache?.hit_rate || 0) * 100)}% breaker=${evt.breaker?.state || "—"}`
+              );
               if (evt.telemetry.runway_margin_ms == null && selectedMode === "raw_pro") {
                 $("runwayBadge").textContent = `dead air: ${Math.round(evt.telemetry.perceived_ttfa_ms)} ms`;
                 $("runwayBadge").className = "tag warn";
@@ -750,8 +849,10 @@
       } catch (err) {
         if (err.name === "AbortError") {
           $("statusLine").textContent = "Turn aborted locally + upstream cancellation sent.";
+          appendLog("  ABORTED locally + upstream cancellation sent.");
         } else {
           $("statusLine").textContent = `Request error: ${err.message}`;
+          appendLog(`  REQUEST ERROR: ${err.message}`);
         }
       } finally {
         $("runBtn").disabled = false;
@@ -764,6 +865,7 @@
     $("runBtn").addEventListener("click", runTurn);
     $("cancelBtn").addEventListener("click", async () => {
       stopAllAudio();
+      appendLog(`BARGE-IN clicked (turn=${activeTurnId || "—"})`);
       if (activeTurnId) {
         await fetch(`/api/cancel/${activeTurnId}`, { method: "POST" }).catch(() => {});
       }
@@ -773,6 +875,7 @@
       const r = await fetch("/api/simulate/429", { method: "POST" });
       const d = await r.json();
       $("statusLine").textContent = d.message || "Fault armed.";
+      appendLog(`SIMULATE 429: ${d.message || "armed"}`);
     });
     $("refreshReportBtn").addEventListener("click", refreshReport);
 
@@ -804,12 +907,14 @@
           if (!r.ok) {
             const err = await r.text().catch(() => "");
             $("statusLine").textContent = `Transcribe failed (HTTP ${r.status}): ${err.slice(0, 140)}`;
+            appendLog(`STT ERROR (HTTP ${r.status}): ${err.slice(0, 140)}`);
             return;
           }
           const d = await r.json();
           if (d.transcript) {
             $("promptInput").value = d.transcript;
             $("statusLine").textContent = `Saaras v4 (${d.language_code}) · ${Math.round(d.latency_ms)} ms`;
+            appendLog(`STT (${d.language_code} ${Math.round(d.latency_ms)}ms req=${d.request_id || "—"}): ${d.transcript}`);
           }
         };
         mediaRecorder.start();
