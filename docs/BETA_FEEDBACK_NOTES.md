@@ -259,6 +259,44 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
 - **Update (`2026-12-26 08:43:32 UTC`, 84 turns):** `vanistream`: `76`, `raw_pro`: `4` · TTFA p50/p95 `604.3 / 953.5 ms` vs Raw Pro `733.8 / 789.3 ms` · Pro backend p50/p95 `254.1 / 330.3 ms` · `10` warnings, `13` anomalies.
   - New silent `peak_clipping` turn `9dd33a25a7` (`happy, LAUGH`, `stream`): `20261226_4adac65d-53b6-4fcc-8985-dacc445950af`, `20261226_ca837b41-8a7e-4049-a722-f86bd83b7149`, `20261226_84230642-6fe4-4141-b2f1-0991e09f199c`.
 
+---
+
+## Live Freeform Hindi Voice Session (`2026-12-26 09:31–09:46 UTC`, 22+ turns, `aparna_hi_customer`)
+
+### Finding 12 — Systemic silent `0.0 dBFS` clipping on plain untagged `bulbul:v4-flash` (`6` new clips, `clip=2..10`, `warn=[]`)
+- `dc0605ff71` (`flash_opener`, `20261226_154d4b95-a10f-42a7-b9bc-f6efdda56eb6`): `dur=4.08s`, `rms=-18.03 dB`, **`peak=0.0 dB`, `clip=5`**, `warn=[]`
+- `4b9b124bff` (`flash_opener`, `20261226_82fd6864-3aaa-4b4a-8aac-4433f6347e5f`): `dur=5.92s`, `rms=-18.51 dB`, **`peak=0.0 dB`, `clip=2`**, `warn=[]`
+- `826afce99c` (`flash_continuation`, `20261226_6e2f0fd9-b58b-40a6-af47-bd7458a65ff0`): `dur=5.44s`, `rms=-18.39 dB`, **`peak=0.0 dB`, `clip=3`**, `warn=[]`
+- `10f1e56e38` (`flash_continuation`, `20261226_57de1f26-6afd-479a-a508-3627fc5786b5`): `dur=5.92s`, `rms=-17.88 dB`, **`peak=0.0 dB`, `clip=2`**, `warn=[]`
+- `bc4db9d394` (`flash_continuation`, `20261226_b5f74dea-86ef-4397-99b2-f3a9e314b5b6`): `dur=6.00s`, `rms=-17.86 dB`, **`peak=0.0 dB`, `clip=10`**, `warn=[]`
+- `f2410d6d3d` (`flash_continuation`, `20261226_67013383-fa41-4d90-b7a5-fbfe33e8a21d`): `dur=3.92s`, `rms=-17.84 dB`, **`peak=0.0 dB`, `clip=4`**, `warn=[]`
+- **Near-0 dBFS peaks caught by `client_-1dBTP`:** `f17839bb27` Pro `-0.1 dB` (`20261226_4ff979b0-...`), `2165ffbad2` Pro `-0.1 dB` (`20261226_98e45d35-...`), `228db47cc0` Pro `-0.2 dB` (`20261226_2bd45bed-...`), `0572157fb2` Flash `-0.2 dB` (`20261226_d86660b5-...`).
+- **Takeaway:** Strengthens Finding 1 — silent hard clipping happens roughly ~1 in 8 segments on **plain neutral Flash** too, not just expressive Pro tags.
+
+### Finding 13 — `bulbul:v4-flash` occasional `1.5s` TTFA tail spikes & Pro intra-turn `4.65 dB` swing
+- **Flash tail spikes** (normal warm range `150–222 ms`):
+  - `4b9b124bff` `flash_opener` (`20261226_82fd6864-3aaa-4b4a-8aac-4433f6347e5f`): **`ttfa=1500 ms`, `first_byte=1432 ms`, `total=1979 ms`** (`perceived_ttfa=2291 ms`)
+  - `fb1320ba54` `flash_opener` (`20261226_6a2480f6-c6cc-4a63-b3fe-9d028958c7a2`): **`ttfa=1698 ms`, `first_byte=1533 ms`, `total=1977 ms`** (`perceived_ttfa=2004 ms`)
+- **Pro intra-turn loudness swing (`ea0826bba2`):** `pro_beat_1` untagged (`20261226_11a4ace6-df51-4320-af64-6efc90a245c6`) = **`-14.44 dB`** vs `flash_opener` `-17.29 dB` vs `pro_beat_2` (`<happy>+[LAUGH]`, `20261226_b4d9aa87-2fd0-44f3-8626-80e01f6ae0e8`) = **`-19.09 dB`** (**`4.65 dB` drop**).
+- **Streaming smoothness win:** **`gaps=0ms` across all 22+ live turns** (zero browser underruns).
+
+### Finding 14 — Prism keyword-triggered `angry` false positives + `105B` hostile mirroring + live `TAG_LINT` catch
+- **Real user UX feedback from the session:** *"आपके भाव कभी normal रहते हैं, angry में बहुत angry हो जाते हैं, ऐसा क्यों?"*
+- **Why:**
+  1. Prism classified meta-mentions of `"गुस्सा"` as `angry` even on gentle/playful turns:
+     - `96f3f80363` (*"अभी तो आप गुस्सा थे और अभी आपको मिठास नज़र आ गई।"*): `emotion=angry`, `score=2.016`, `prob=0.4113`
+     - `70c49370eb` (*"क्यों गुस्सा इतना हो रही है? आप प्यार से भी बात कर सकती हैं।"*): `emotion=angry`, `score=2.001`, `prob=0.4518`
+     - `bdd07c555b` (*"तुम क्षण में गुस्सा, क्षण में प्यार दिखाने लगती हो, क्यों?"*): `emotion=angry`, `score=2.435`, `prob=0.2421`
+  2. Passing `Target tone: angry` directly into `sarvam-105b-conversations` made the assistant **act hostile back at the user** (*"अब मुझसे और कोई बहाना मत सुनना"*, *"वरना मैं सच में बहुत भड़क जाऊँगी और तुम्हें भारी कीमत चुकानी पड़ेगी"*). In production support/companion apps, user `angry` must map to **calm/empathetic** assistant tone, never mirrored anger.
+- **Real-world `flatten_conflicting_emotions()` catch:** Turn `ea0826bba2` caught `105B` emitting nested `<happy>` + `<shout>` live and flattened it to `<happy>` before calling Pro (`warn=[]`).
+- **Mid-sentence tag placement quirk by `105B`:** e.g. `मेरा <angry> दिमाग पूरी तरह से खराब हो जाएगा।</angry>` (`f17839bb27`), `<happy>[LAUGH] मैं सच में BGMI</happy> खेलने की सलाह देती हूँ।` (`f50575924e`).
+
+### Finding 15 — App-level gaps exposed by real conversation (`saaras:v4` 30s limit & stateless UI turns)
+- **`saaras:v4` HTTP 400 (`09:41:09 UTC`):** `"Audio duration exceeds the maximum limit of 30..."` — UI mic recorder needs a 28s countdown + auto-stop guard.
+- **Stateless UI turns confused the user:** `server.py` / `orchestrator.py` didn't forward session history into `compose_two_beat_reply()`, causing `105B` to forget Neem Karoli Baba / Devraha Baba context and hallucinate playing audio tracks in a studio.
+- **Positive signals:** **0 gender slips** across all 22+ turns on `aparna_hi_customer`; `105B` held steady at **`190.7–360.0 ms`**; `saaras:v4` ran in **`270–802 ms`** handling Hindi/Hinglish spiritual & pop-culture terms (`अंताक्षरी`, `कैंची धाम`, `देवरहवा बाबा`, `BGMI`).
+
+
 
 
 
