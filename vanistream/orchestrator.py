@@ -70,6 +70,24 @@ class TurnRequest:
     turn_id: str | None = None
 
 
+def should_route_to_pro(
+    prism: PrismDecision,
+    *,
+    prob_threshold: float = 0.55,
+    emotion_score_threshold: float = 1.2,
+) -> tuple[bool, str]:
+    """Decide Flash vs Pro using both Prism binary `noul` and `choice`+`score`.
+
+    Live Finding 10 showed `sarvam-prism` got 8/8 customer-support moods right via
+    `choice`+`score` while binary `noul` stayed under 0.55 on all 5 emotional turns.
+    """
+    if prism.route_to_pro_prob >= prob_threshold:
+        return True, "noul"
+    if prism.emotion != "neutral" and prism.acting_score >= emotion_score_threshold:
+        return True, "emotion_score_rescue"
+    return False, "neutral_flash"
+
+
 class VaniStreamOrchestrator:
     def __init__(
         self,
@@ -249,20 +267,28 @@ class VaniStreamOrchestrator:
                 prism = PrismDecision(0.6 if tagged else 0.3, "neutral", {"neutral": 1.0}, 2.0, 0.0)
                 emit({"event": "warning", "stage": "prism", "message": str(exc)})
 
+            noul_route = "pro" if prism.route_to_pro_prob >= cfg.prism_pro_threshold else "flash"
+            route_reason = "override"
             if req.mode == "raw_pro":
                 use_pro = True
             elif req.mode == "flash_only":
                 use_pro = False
             else:
-                use_pro = prism.route_to_pro_prob >= cfg.prism_pro_threshold
+                use_pro, route_reason = should_route_to_pro(
+                    prism,
+                    prob_threshold=cfg.prism_pro_threshold,
+                    emotion_score_threshold=cfg.prism_emotion_score_threshold,
+                )
             if use_pro and not self.breaker.allow_request():
                 use_pro = False
+                route_reason = "circuit_open"
                 rec.degraded_reason = f"circuit_open({self.breaker.snapshot().retry_after_sec}s)"
             rec.prism_route = "pro" if use_pro else "flash"
             rec.prism_pro_probability = prism.route_to_pro_prob
             rec.prism_emotion = prism.emotion
             rec.prism_latency_ms = prism.latency_ms
             emit({"event": "prism_decision", "turn_id": turn_id, "route": rec.prism_route,
+                  "noul_route": noul_route, "route_reason": route_reason,
                   "pro_probability": prism.route_to_pro_prob, "emotion": prism.emotion,
                   "emotion_probabilities": prism.emotion_probabilities,
                   "acting_score": prism.acting_score, "latency_ms": prism.latency_ms,

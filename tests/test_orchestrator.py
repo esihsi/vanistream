@@ -128,3 +128,45 @@ async def test_stacked_emotions_split_into_parallel_isolated_pro_beats(tmp_path)
     }
     assert chunk_emos == {"pro_beat_1": "whisper", "pro_beat_2": "angry"}
 
+
+@pytest.mark.asyncio
+async def test_hybrid_prism_emotion_score_rescue_routes_support_moods_to_pro(tmp_path):
+    from vanistream.sarvam_client import PrismDecision
+
+    orch, client = _make_orch(tmp_path)
+
+    async def _angry_low_noul(_text: str) -> PrismDecision:
+        return PrismDecision(0.209, "angry", {"angry": 0.9, "neutral": 0.1}, 2.75, 80.0)
+
+    client.decide_routing = _angry_low_noul
+    events = [
+        e
+        async for e in orch.run_turn_events(
+            TurnRequest(text="Bhai 3 week ho gaye, refund escalate karo!", mode="vanistream")
+        )
+    ]
+    prism_evt = next(e for e in events if e["event"] == "prism_decision")
+    assert prism_evt["noul_route"] == "flash"
+    assert prism_evt["route"] == "pro"
+    assert prism_evt["route_reason"] == "emotion_score_rescue"
+    assert any(
+        str(e.get("segment", "")).startswith("pro_beat_")
+        for e in events
+        if e["event"] == "audio_segment"
+    )
+
+    async def _neutral_low(_text: str) -> PrismDecision:
+        return PrismDecision(0.057, "neutral", {"neutral": 0.95}, 0.54, 70.0)
+
+    client.decide_routing = _neutral_low
+    events_calm = [
+        e
+        async for e in orch.run_turn_events(
+            TurnRequest(text="Visit kal 11 baje confirm hai kya?", mode="vanistream")
+        )
+    ]
+    prism_calm = next(e for e in events_calm if e["event"] == "prism_decision")
+    assert prism_calm["route"] == "flash"
+    assert prism_calm["route_reason"] == "neutral_flash"
+
+

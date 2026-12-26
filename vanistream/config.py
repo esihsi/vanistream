@@ -54,6 +54,7 @@ class Settings:
     pro_timeout_sec: float = 90.0
     flash_timeout_sec: float = 20.0
     prism_pro_threshold: float = 0.55
+    prism_emotion_score_threshold: float = 1.2
     max_pro_chunk_chars: int = 480
     max_parallel_pro: int = 3
     cb_failure_threshold: int = 2
@@ -117,6 +118,7 @@ class Settings:
             pro_timeout_sec=_env_float("VANISTREAM_PRO_TIMEOUT_SEC", 90.0),
             flash_timeout_sec=_env_float("VANISTREAM_FLASH_TIMEOUT_SEC", 20.0),
             prism_pro_threshold=_env_float("VANISTREAM_PRISM_PRO_THRESHOLD", 0.55),
+            prism_emotion_score_threshold=_env_float("VANISTREAM_PRISM_EMOTION_SCORE_THRESHOLD", 1.2),
             max_pro_chunk_chars=_env_int("VANISTREAM_MAX_PRO_CHUNK_CHARS", 480),
             max_parallel_pro=max(1, _env_int("VANISTREAM_MAX_PARALLEL_PRO", 3)),
             cb_failure_threshold=_env_int("VANISTREAM_CB_FAILURE_THRESHOLD", 2),
