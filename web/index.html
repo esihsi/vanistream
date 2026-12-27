@@ -206,6 +206,121 @@
       flex-shrink: 0;
     }
     .status.error { color: var(--danger); }
+    .tabs {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 2px;
+      background: var(--surface);
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--bg);
+      color: var(--text);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    }
+    .view-panel {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .view-panel[hidden] { display: none !important; }
+    .dev-view {
+      overflow-y: auto;
+      padding: 16px 0 20px;
+      gap: 12px;
+    }
+    .dev-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      background: var(--bg);
+    }
+    .dev-card h2 {
+      margin: 0 0 10px;
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .dev-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11.5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+    }
+    .pill.live { color: #047857; border-color: #a7f3d0; background: #ecfdf5; }
+    .pill.mock { color: #b45309; border-color: #fde68a; background: #fffbeb; }
+    .pill.open, .pill.warn { color: var(--danger); border-color: #fecaca; background: #fef2f2; }
+    .pill.flash { color: #0e7490; border-color: #a5f3fc; background: #ecfeff; }
+    .pill.pro { color: #b45309; border-color: #fde68a; background: #fffbeb; }
+    .pill.ok { color: #047857; border-color: #a7f3d0; background: #ecfdf5; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 10px;
+    }
+    .kpi-label { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi-value { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 16px; font-weight: 700; margin-top: 2px; }
+    .waterfall { display: flex; flex-direction: column; gap: 8px; }
+    .wf-row { display: grid; grid-template-columns: 128px 1fr 64px; gap: 8px; align-items: center; }
+    .wf-label { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .wf-track {
+      height: 18px; background: #f3f4f6; border: 1px solid var(--border);
+      border-radius: 5px; position: relative; overflow: hidden;
+    }
+    .wf-bar { position: absolute; top: 2px; bottom: 2px; border-radius: 3px; }
+    .wf-val { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; text-align: right; color: var(--text); }
+    .prob-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; }
+    .prob-bar span:first-child { width: 70px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .prob-track { flex: 1; height: 7px; background: #f3f4f6; border-radius: 99px; overflow: hidden; }
+    .prob-fill { height: 100%; background: #6d28d9; }
+    .prob-bar span:last-child { width: 38px; text-align: right; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .dev-pre {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11.5px;
+      line-height: 1.5;
+      color: var(--text);
+      overflow: auto;
+      white-space: pre-wrap;
+      max-height: 240px;
+      margin: 0;
+    }
+    .muted { color: var(--muted); font-size: 12.5px; }
+    @media (max-width: 600px) {
+      header { flex-wrap: wrap; }
+      .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+      .wf-row { grid-template-columns: 100px 1fr 56px; }
+    }
     @media (max-width: 520px) {
       .msg { max-width: 92%; }
       select { max-width: 130px; }
@@ -219,6 +334,10 @@
         <div class="brand-mark">V</div>
         <h1>VaniStream</h1>
         <span id="statusDot" class="status-dot" title="Checking status…"></span>
+        <nav class="tabs" role="tablist" aria-label="View">
+          <button type="button" id="tabChat" class="tab-btn active" role="tab" aria-selected="true">Chat</button>
+          <button type="button" id="tabDev" class="tab-btn" role="tab" aria-selected="false">Developer</button>
+        </nav>
       </div>
       <div class="header-actions">
         <select id="langSelect" aria-label="Language">
@@ -228,23 +347,104 @@
       </div>
     </header>
 
-    <main id="chatBox" class="chat" aria-live="polite">
-      <div class="empty">Type or tap Speak to start a conversation.</div>
-    </main>
+    <section id="chatView" class="view-panel">
+      <main id="chatBox" class="chat" aria-live="polite">
+        <div class="empty">Type or tap Speak to start a conversation.</div>
+      </main>
 
-    <div class="composer">
-      <textarea id="promptInput" rows="2" placeholder="Message Vani…"></textarea>
-      <div class="composer-bar">
-        <div class="composer-left">
-          <button type="button" id="micBtn" class="btn btn-sm" title="Record voice message">🎙 Speak</button>
-        </div>
-        <div class="composer-right">
-          <button type="button" id="stopBtn" class="btn btn-danger btn-sm" hidden>Stop</button>
-          <button type="button" id="sendBtn" class="btn btn-primary btn-sm">Send</button>
+      <div class="composer">
+        <textarea id="promptInput" rows="2" placeholder="Message Vani…"></textarea>
+        <div class="composer-bar">
+          <div class="composer-left">
+            <button type="button" id="micBtn" class="btn btn-sm" title="Record voice message">🎙 Speak</button>
+          </div>
+          <div class="composer-right">
+            <button type="button" id="stopBtn" class="btn btn-danger btn-sm" hidden>Stop</button>
+            <button type="button" id="sendBtn" class="btn btn-primary btn-sm">Send</button>
+          </div>
         </div>
       </div>
-    </div>
-    <div id="statusLine" class="status"></div>
+      <div id="statusLine" class="status"></div>
+    </section>
+
+    <section id="devView" class="view-panel dev-view" hidden>
+      <div class="dev-card">
+        <h2>
+          <span>Runtime</span>
+          <button type="button" id="refreshDevBtn" class="btn btn-sm">Refresh</button>
+        </h2>
+        <div class="pill-row">
+          <span id="modeBadge" class="pill">checking…</span>
+          <span id="userBadge" class="pill">user: —</span>
+          <span id="memoryBadge" class="pill">memory: 0 turns</span>
+          <span id="breakerBadge" class="pill">breaker: closed</span>
+          <span id="cacheBadge" class="pill">cache: 0%</span>
+        </div>
+      </div>
+
+      <div class="dev-card">
+        <h2><span>Session Metrics</span></h2>
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="kpi-label">Hybrid TTFA p50</div>
+            <div id="kpiVani" class="kpi-value">—</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Raw Pro TTFA p50</div>
+            <div id="kpiRaw" class="kpi-value">—</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Cache Hits</div>
+            <div id="kpiCache" class="kpi-value">0</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Degraded / Cancels</div>
+            <div id="kpiDeg" class="kpi-value">0 / 0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="dev-card">
+        <h2>
+          <span>Last Turn Waterfall</span>
+          <span id="runwayBadge" class="pill">—</span>
+        </h2>
+        <div id="waterfall" class="waterfall">
+          <div class="muted">Run a turn in Chat to inspect STT, Prism, 105B, Flash runway, and Pro timing.</div>
+        </div>
+      </div>
+
+      <div class="dev-card">
+        <h2>
+          <span>Prism Decision</span>
+          <span id="prismRoute" class="pill">—</span>
+        </h2>
+        <div id="prismBox" class="muted">Emotion probabilities will appear here after a turn.</div>
+      </div>
+
+      <div class="dev-card">
+        <h2>
+          <span>Live Event Logs</span>
+          <span class="dev-actions">
+            <button type="button" id="copyLogsBtn" class="btn btn-sm">Copy</button>
+            <button type="button" id="clearLogsBtn" class="btn btn-sm">Clear</button>
+          </span>
+        </h2>
+        <pre id="liveLogBox" class="dev-pre">Ready. Run a turn in Chat to stream Prism, 105B, TTS, DSP, and request_id logs here.</pre>
+      </div>
+
+      <div class="dev-card">
+        <h2>
+          <span>Beta Feedback Report</span>
+          <span class="dev-actions">
+            <button type="button" id="copyReportBtn" class="btn btn-sm">Copy</button>
+            <button type="button" id="downloadMdBtn" class="btn btn-sm">Export .md</button>
+            <button type="button" id="downloadJsonBtn" class="btn btn-sm">Export .json</button>
+          </span>
+        </h2>
+        <pre id="reportBox" class="dev-pre">Open this tab to load report…</pre>
+      </div>
+    </section>
   </div>
 
   <script>
@@ -291,6 +491,159 @@
       el.textContent = msg || "";
       el.className = "status" + (isError ? " error" : "");
     }
+
+    let lastSttLatencyMs = null;
+    const liveLogs = [];
+    const MAX_LOG_LINES = 500;
+    let devLoadedOnce = false;
+
+    function appendLog(line) {
+      const ts = new Date().toISOString().slice(11, 23);
+      liveLogs.push(`[${ts}] ${line}`);
+      if (liveLogs.length > MAX_LOG_LINES) liveLogs.splice(0, liveLogs.length - MAX_LOG_LINES);
+      const box = $("liveLogBox");
+      if (box) {
+        box.textContent = liveLogs.join("\n");
+        box.scrollTop = box.scrollHeight;
+      }
+    }
+
+    async function copyText(txt, btn, idleLabel) {
+      try {
+        await navigator.clipboard.writeText(txt);
+      } catch (_) {
+        const ta = document.createElement("textarea");
+        ta.value = txt;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      if (btn) {
+        btn.textContent = "Copied!";
+        setTimeout(() => { btn.textContent = idleLabel; }, 1300);
+      }
+    }
+
+    function downloadFile(filename, content, mime) {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function updateMemoryBadge() {
+      const el = $("memoryBadge");
+      if (!el) return;
+      const turns = Math.floor(chatHistory.length / 2);
+      el.textContent = `memory: ${turns} turn${turns === 1 ? "" : "s"}`;
+    }
+
+    function updateKPIs(summary, cache, breaker) {
+      if (summary) {
+        $("kpiVani").textContent = summary.vanistream_ttfa_p50_ms != null ? `${Math.round(summary.vanistream_ttfa_p50_ms)} ms` : "—";
+        $("kpiRaw").textContent = summary.raw_pro_ttfa_p50_ms != null ? `${Math.round(summary.raw_pro_ttfa_p50_ms)} ms` : "—";
+        $("kpiCache").textContent = String(summary.cache_hit_turns || 0);
+        $("kpiDeg").textContent = `${summary.degraded_fallbacks || 0} / ${summary.cancelled_barge_ins || 0}`;
+      }
+      if (cache) {
+        $("cacheBadge").textContent = `cache: ${Math.round((cache.hit_rate || 0) * 100)}% (${cache.entries} entries)`;
+      }
+      if (breaker) {
+        const bb = $("breakerBadge");
+        bb.textContent = `breaker: ${breaker.state}`;
+        bb.className = "pill" + (breaker.state === "open" ? " open" : "");
+      }
+    }
+
+    function renderWaterfall(bars, maxMs) {
+      const denom = Math.max(maxMs || 1000, 400);
+      $("waterfall").innerHTML = bars.map((b) => {
+        const left = Math.min(95, (b.start / denom) * 100);
+        const width = Math.max(2, Math.min(100 - left, (b.dur / denom) * 100));
+        return `<div class="wf-row">
+          <div class="wf-label">${esc(b.label)}</div>
+          <div class="wf-track"><div class="wf-bar" style="left:${left}%;width:${width}%;background:${esc(b.color)}" title="${esc(b.label)}: ${Math.round(b.dur)} ms"></div></div>
+          <div class="wf-val">${Math.round(b.dur)} ms</div>
+        </div>`;
+      }).join("");
+    }
+
+    function renderPrism(evt) {
+      const badge = $("prismRoute");
+      badge.textContent = evt.degraded_reason ? `FLASH (${evt.degraded_reason})` : `ROUTE → ${String(evt.route || "").toUpperCase()}`;
+      badge.className = "pill " + (evt.route === "pro" ? "pro" : "flash");
+
+      const probs = evt.emotion_probabilities || {};
+      const rows = Object.entries(probs).sort((a, b) => b[1] - a[1]).map(([k, v]) =>
+        `<div class="prob-bar"><span>${esc(k)}</span><div class="prob-track"><div class="prob-fill" style="width:${Math.round(v * 100)}%"></div></div><span>${(v * 100).toFixed(0)}%</span></div>`
+      ).join("");
+      $("prismBox").innerHTML = `
+        <div class="muted" style="margin-bottom:8px">
+          P(needs_pro_acting) = <strong style="color:var(--text)">${esc(evt.pro_probability)}</strong> ·
+          score = <strong style="color:var(--text)">${esc(evt.acting_score)}/4</strong> ·
+          ${esc(evt.latency_ms)} ms
+        </div>${rows}`;
+    }
+
+    async function refreshDevData() {
+      try {
+        const [tRes, mdRes] = await Promise.all([
+          fetch("/api/telemetry"),
+          fetch("/api/feedback.md"),
+        ]);
+        if (tRes.ok) {
+          const t = await tRes.json();
+          if (t.user_id) setActiveUserId(t.user_id);
+          updateKPIs(t.summary, t.cache, t.breaker);
+        }
+        if (mdRes.ok) {
+          $("reportBox").textContent = await mdRes.text();
+        }
+        updateMemoryBadge();
+        devLoadedOnce = true;
+      } catch (_) {}
+    }
+
+    function setTab(name) {
+      const isDev = name === "dev";
+      $("tabChat").classList.toggle("active", !isDev);
+      $("tabChat").setAttribute("aria-selected", String(!isDev));
+      $("tabDev").classList.toggle("active", isDev);
+      $("tabDev").setAttribute("aria-selected", String(isDev));
+      $("chatView").hidden = isDev;
+      $("devView").hidden = !isDev;
+      if (isDev && !devLoadedOnce) refreshDevData();
+    }
+
+    $("tabChat").addEventListener("click", () => setTab("chat"));
+    $("tabDev").addEventListener("click", () => setTab("dev"));
+    $("refreshDevBtn").addEventListener("click", refreshDevData);
+    $("copyLogsBtn").addEventListener("click", () => {
+      copyText(liveLogs.length ? liveLogs.join("\n") : $("liveLogBox").textContent, $("copyLogsBtn"), "Copy");
+    });
+    $("clearLogsBtn").addEventListener("click", () => {
+      liveLogs.length = 0;
+      $("liveLogBox").textContent = "Logs cleared.";
+    });
+    $("copyReportBtn").addEventListener("click", () => {
+      copyText($("reportBox").textContent || "", $("copyReportBtn"), "Copy");
+    });
+    $("downloadMdBtn").addEventListener("click", async () => {
+      const md = await (await fetch("/api/feedback.md")).text();
+      downloadFile("vanistream_sarvam_beta_report.md", md, "text/markdown;charset=utf-8");
+    });
+    $("downloadJsonBtn").addEventListener("click", async () => {
+      const bundle = await (await fetch("/api/bug-report.json")).json();
+      downloadFile("vanistream_sarvam_bug_bundle.json", JSON.stringify(bundle, null, 2), "application/json;charset=utf-8");
+    });
 
     function syncControls() {
       const active = turnStreaming || playingSources.length > 0;
@@ -512,8 +865,11 @@
     }
 
     function setActiveUserId(uid) {
-      if (!uid || uid === activeUserId) return;
+      if (!uid) return;
+      const changed = uid !== activeUserId;
       activeUserId = uid;
+      $("userBadge").textContent = `user: ${uid}`;
+      if (!changed) return;
       const savedForUser = readChatFromStorage(getChatStorageKey(uid));
       const defaultKey = getChatStorageKey("default");
       if (savedForUser.length) {
@@ -529,6 +885,7 @@
         }
       }
       renderChat();
+      updateMemoryBadge();
     }
 
     function cancelActiveTurn() {
@@ -542,6 +899,7 @@
       stopAllAudio();
       renderChat();
       syncControls();
+      appendLog(`BARGE-IN clicked (turn=${tid || "playback"})`);
       if (tid) {
         fetch(`/api/cancel/${tid}`, { method: "POST" }).catch(() => {});
       }
@@ -555,7 +913,9 @@
         localStorage.removeItem(getChatStorageKey("default"));
       } catch (_) {}
       renderChat();
+      updateMemoryBadge();
       setStatus("");
+      appendLog("CHAT RESET: conversation memory cleared.");
     }
 
     async function loadLanguages() {
@@ -576,6 +936,10 @@
         const dot = $("statusDot");
         dot.className = "status-dot " + (h.live_api ? "live" : "mock");
         dot.title = h.live_api ? "Live" : "Demo mode";
+        const mb = $("modeBadge");
+        mb.textContent = h.live_api ? "LIVE SARVAM API" : "DEMO MODE";
+        mb.className = "pill " + (h.live_api ? "live" : "mock");
+        updateKPIs(null, h.cache, h.breaker);
         if (!h.live_api) setStatus("Demo mode — set SARVAM_API_KEY for live voice.");
       } catch (_) {}
     }
@@ -604,12 +968,22 @@
       }
       pendingAssistantText = "";
       renderChat();
+      updateMemoryBadge();
 
       const myAbort = new AbortController();
       activeAbort = myAbort;
       turnStreaming = true;
       syncControls();
       setStatus("Thinking…");
+
+      const wfBars = [];
+      const firstChunkLogged = new Set();
+      let cursor = 0;
+      if (lastSttLatencyMs != null) {
+        wfBars.push({ label: "Saaras v4 STT", start: 0, dur: lastSttLatencyMs, color: "#0d9488" });
+        cursor = lastSttLatencyMs;
+        lastSttLatencyMs = null;
+      }
 
       let replyText = "";
       let turnFailedOrCancelled = false;
@@ -652,6 +1026,19 @@
             if (evt.event === "turn_started") {
               activeTurnId = evt.turn_id;
               if (evt.user_id) setActiveUserId(evt.user_id);
+              appendLog("----------------------------------------------------------------");
+              appendLog(`TURN ${evt.turn_id} START | user=${evt.user_id || "—"} mode=${evt.mode} live=${evt.live_api} breaker=${evt.breaker} hist=${historyPayload.length}`);
+              appendLog(`  INPUT: ${text}`);
+            } else if (evt.event === "prism_decision") {
+              renderPrism(evt);
+              appendLog(
+                `  PRISM: route=${evt.route} (reason=${evt.route_reason || "—"} noul=${evt.noul_route || "—"} prob=${evt.pro_probability}) ` +
+                `emotion=${evt.emotion} score=${evt.acting_score} latency=${evt.latency_ms}ms` +
+                (evt.degraded_reason ? ` degraded=${evt.degraded_reason}` : "")
+              );
+              wfBars.push({ label: "Sarvam Prism", start: cursor, dur: evt.latency_ms || 45, color: "#7c3aed" });
+              cursor += evt.latency_ms || 45;
+              renderWaterfall(wfBars, cursor + 300);
             } else if (evt.event === "script_compiled") {
               const rawReply = evt.full_text || [evt.flash_opener, ...(evt.pro_beats || [])].filter(Boolean).join(" ");
               if (rawReply) {
@@ -659,16 +1046,86 @@
                 pendingAssistantText = replyText;
                 renderChat();
               }
+              if (evt.llm_latency_ms > 0) {
+                appendLog(`  105B (${evt.llm_latency_ms}ms) opener=${evt.flash_opener || ""}`);
+                if (evt.pro_beats && evt.pro_beats.length) {
+                  appendLog(`  105B pro_beats=${JSON.stringify(evt.pro_beats)}`);
+                }
+                wfBars.push({ label: "Sarvam 105B", start: cursor, dur: evt.llm_latency_ms, color: "#2563eb" });
+                cursor += evt.llm_latency_ms;
+                renderWaterfall(wfBars, cursor + 300);
+              }
+              if (evt.normalizations && evt.normalizations.length) {
+                appendLog(`  COMPILE normalizations=${JSON.stringify(evt.normalizations)}`);
+              }
+              if (evt.unknown_tags && evt.unknown_tags.length) {
+                appendLog(`  WARN unknown_tags=${JSON.stringify(evt.unknown_tags)}`);
+              }
+              if (evt.nested_tag_conflicts && evt.nested_tag_conflicts.length) {
+                appendLog(`  TAG_LINT conflicts=${JSON.stringify(evt.nested_tag_conflicts)}`);
+              }
             } else if (evt.event === "audio_chunk") {
+              if (!firstChunkLogged.has(evt.segment)) {
+                firstChunkLogged.add(evt.segment);
+                const b64 = evt.pcm_b64 || "";
+                const pad = b64.endsWith("==") ? 2 : (b64.endsWith("=") ? 1 : 0);
+                const exactBytes = b64 ? ((b64.length * 3) >> 2) - pad : 0;
+                appendLog(
+                  `  STREAM [${evt.segment}] first_pcm bytes=${exactBytes} sr=${evt.sample_rate} ` +
+                  `model=${evt.model} emotion=${evt.target_emotion || "neutral"}`
+                );
+              }
               enqueueChunk(evt);
             } else if (evt.event === "audio_segment") {
+              const ac = evt.acoustic || {};
+              const peakDb = ac.peak_amplitude > 0 ? (20 * Math.log10(Math.max(ac.peak_amplitude, 1e-6))).toFixed(1) : "—";
+              const transportTags = [
+                evt.transport,
+                ...(evt.cache_hit && evt.transport !== "cache" ? ["cache"] : []),
+                ...(evt.client_fixed ? ["client_-1dBTP"] : []),
+              ].join(",");
+              appendLog(
+                `  TTS [${evt.segment}] model=${evt.model} (${transportTags}) ` +
+                `ttfa=${Math.round(evt.ttfa_ms)}ms first_byte=${Math.round(evt.first_byte_ms || evt.ttfa_ms)}ms total=${Math.round(evt.total_ms || 0)}ms ` +
+                `dur=${ac.duration_sec ?? "—"}s rms=${ac.rms_dbfs ?? "—"}dB peak=${peakDb}dB clip=${ac.clipped_samples ?? 0} ` +
+                `ch/s=${ac.chars_per_sec ?? "—"} chunks=${evt.chunk_count ?? 1}` +
+                (evt.runway_margin_ms != null ? ` runway=${evt.runway_margin_ms >= 0 ? "+" : ""}${Math.round(evt.runway_margin_ms)}ms` : "") +
+                ` warn=${JSON.stringify(evt.warnings || [])} anomalies=${JSON.stringify(ac.anomalies || [])}` +
+                ` req=${evt.request_id || "—"}`
+              );
+              appendLog(`    TEXT: ${evt.text}`);
+              const isPro = evt.model && evt.model.includes("pro");
+              wfBars.push({
+                label: evt.segment,
+                start: cursor,
+                dur: evt.ttfa_ms || 1,
+                color: evt.cache_hit ? "#059669" : (isPro ? "#d97706" : "#0891b2"),
+              });
+              if (evt.segment === "flash_opener" && ac.duration_sec > 0) {
+                wfBars.push({
+                  label: "Flash S1 Runway",
+                  start: cursor + (evt.ttfa_ms || 1),
+                  dur: Math.round(ac.duration_sec * 1000),
+                  color: "#99f6e4",
+                });
+              }
+              const maxEnd = Math.max(...wfBars.map((b) => b.start + b.dur));
+              renderWaterfall(wfBars, maxEnd * 1.06);
+              if (evt.runway_margin_ms != null) {
+                $("runwayBadge").textContent = `runway: ${evt.runway_margin_ms >= 0 ? "+" : ""}${Math.round(evt.runway_margin_ms)} ms`;
+                $("runwayBadge").className = "pill " + (evt.runway_margin_ms >= 0 ? "ok" : "warn");
+              }
               enqueueAudio(evt);
+            } else if (evt.event === "warning") {
+              appendLog(`  WARN [${evt.stage || "runtime"}]: ${evt.message}`);
             } else if (evt.event === "turn_cancelled") {
               turnFailedOrCancelled = true;
               setStatus("Stopped.");
+              appendLog(`  CANCELLED turn=${evt.turn_id}`);
             } else if (evt.event === "error") {
               turnFailedOrCancelled = true;
               setStatus(evt.message || "Something went wrong.", true);
+              appendLog(`  ERROR: ${evt.message}`);
             } else if (evt.event === "turn_complete") {
               const isEmptyFallback = evt.telemetry?.degraded_reason === "llm_empty_fallback";
               if (replyText && !turnFailedOrCancelled && !isEmptyFallback) {
@@ -690,6 +1147,20 @@
               }
               pendingAssistantText = null;
               renderChat();
+              updateMemoryBadge();
+              updateKPIs(evt.summary, evt.cache, evt.breaker);
+              appendLog(
+                `TURN ${evt.turn_id} DONE | perceived_ttfa=${Math.round(evt.telemetry.perceived_ttfa_ms)}ms ` +
+                `total=${Math.round(evt.telemetry.total_turn_ms)}ms ` +
+                `cache_hit_rate=${Math.round((evt.cache?.hit_rate || 0) * 100)}% breaker=${evt.breaker?.state || "—"}`
+              );
+              if (!$("devView").hidden) {
+                fetch("/api/feedback.md").then((r) => r.ok ? r.text() : "").then((md) => {
+                  if (md) $("reportBox").textContent = md;
+                }).catch(() => {});
+              } else {
+                devLoadedOnce = false;
+              }
               const g = playGen;
               playChain = playChain.then(() => { if (g === playGen) flushHeld(); });
             }
@@ -702,10 +1173,13 @@
         }
         pendingAssistantText = null;
         renderChat();
+        updateMemoryBadge();
         if (err.name === "AbortError") {
           setStatus("Stopped.");
+          appendLog("  ABORTED locally + upstream cancellation sent.");
         } else {
           setStatus(err.message || "Request failed.", true);
+          appendLog(`  REQUEST ERROR: ${err.message}`);
         }
       } finally {
         if (activeAbort === myAbort) {
@@ -777,13 +1251,17 @@
           setStatus("Transcribing…");
           const r = await fetch("/api/transcribe", { method: "POST", body: fd });
           if (!r.ok) {
+            const err = await r.text().catch(() => "");
             setStatus(`Could not transcribe audio (HTTP ${r.status}).`, true);
+            appendLog(`STT ERROR (HTTP ${r.status}): ${err.slice(0, 140)}`);
             return;
           }
           const d = await r.json();
           if (d.transcript) {
+            lastSttLatencyMs = d.latency_ms || null;
             $("promptInput").value = d.transcript;
             setStatus("");
+            appendLog(`STT (${d.language_code} ${Math.round(d.latency_ms)}ms req=${d.request_id || "—"}): ${d.transcript}`);
             $("promptInput").focus();
           } else {
             setStatus("No speech detected.");
@@ -799,7 +1277,10 @@
           micLeft -= 1;
           if (micLeft <= 0) {
             resetMicBtn();
-            if (mediaRecorder && mediaRecorder.state === "recording") mediaRecorder.stop();
+            if (mediaRecorder && mediaRecorder.state === "recording") {
+              appendLog(`STT auto-stopped at ${MAX_MIC_SEC}s (Saaras v4 30s limit).`);
+              mediaRecorder.stop();
+            }
             return;
           }
           btn.textContent = `⏹ Stop (${micLeft}s)`;
@@ -813,6 +1294,7 @@
     // Restore local chat immediately, then sync identity/languages/status.
     chatHistory = readChatFromStorage(getChatStorageKey("default"));
     renderChat();
+    updateMemoryBadge();
     syncControls();
 
     (async () => {
