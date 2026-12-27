@@ -429,7 +429,7 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
 
 ### Finding 25 — Sticky-history language-switch lag (`pa-IN → mr-IN`) & 3 more empty `105B` turns
 - **Sticky language lag (`f7f41dcd89` → `c7db26986a` → `cbb3ffe27b`):** After switching `#langSelect` from `pa-IN` to **`mr-IN (Marathi)`** at `10:17:44`, `105B` kept replying in **Punjabi (Gurmukhi)** for **3 consecutive turns** (`hist=12`), even transliterating `"Jevan Jhalaki"` → `"ਜੀਵੇਨ ਝਲਾਕੀ"` and blending Rajasthani `"मूँ"` into Punjabi `"ਮੂੰਹ"` (*"face/mouth"*). Only switched to clean Marathi on turn 4 (`69e7914817`) when explicitly asked *"मराठी में बोलिए"*.
-- **Bonus TTS win:** `bulbul:v4-flash` synthesized Gurmukhi Punjabi cleanly even with `language_code="mr-IN"`.
+- **Bonus TTS win:** `bulbul:v4-flash` synthesized Gurmukhi Punjabi cleanly even with `language_code="mr-IN"` (`req=20261227_b1496fa7-99cd-4f9d-902f-c6f911aea88c`, `5.68s`, `clip=0`, `warn=[]`).
 - **3 more empty `sarvam-105b` completions (`5` total across 2 days):** `697329af57` (`253.3 ms`), `7c457a360e` (`213.7 ms`), and `7913b0cbe5` (`210.8 ms`). `697329af57` and `7c457a360e` served the Hindi fallback from cache in **`1 ms`** (`293–347 ms` perceived TTFA). On `7913b0cbe5` (`mr-IN`), our old fallback spoke English — now fixed with localized fallbacks for all 10 Indian languages (`EMPTY_FALLBACK_BY_LANG`) and automatic `chatHistory` reset on language switch in `web/index.html`.
 
 ### Finding 26 — `4` more silent `0.0 dBFS` clips (`warn=[]`), incl. neutral Pro & Gujarati Pro
