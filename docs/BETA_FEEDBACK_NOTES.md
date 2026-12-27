@@ -440,4 +440,17 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   - `a1f72f700f` `pro_expressive` (`20261227_1fab0c23-a65c-4b05-a309-8dd5f57eda33`, **Gujarati Pro neutral**, `7.04s`): `peak=0.0 dB`, **`clip=2`**, `warn=[]`
 - **Other regional STT notes:** Under `hi-IN`, Marathi *"जेवण झालं का?"* took 4 attempts (`"Jevan Jhalaki."`, `"J1 झाला की।"`, `"जेबन झाला की।"`, `"झेवन झाला की।"`), and Rajasthani *"मोटियार ने देखकर"* flipped to *"मोटियार न देखकर"* (`126830b17e`), triggering safety boilerplate (*"पुलिस से तुरंत संपर्क करें"*). *(Note: `e00bcd2c07` still showed `<happy></happy>` because local client hadn't pulled `0c074a5` yet.)*
 
+---
+
+### Finding 27 — 7-turn *"Money does not grow on trees"* gauntlet: `hi-IN` vs `bn-IN` A/B, Urdu TTS win, & Bhojpuri→Maithili blend (`2026-12-27 10:21–10:25 UTC`)
+- **Cleanest live run yet:** **7 turns · 19 TTS segments · 7 `saaras:v4` STT calls**, **`gaps=0ms` on 7/7**, **`0 / 19` hard `0.0 dBFS` clips** (`3 / 19` limited at `-1.0 dBTP`), `0` errors, `0` empty LLM turns, `0` warnings.
+- **Latency:** Perceived TTFA **`564 ms` p50 / `625 ms` p95** (`478–632 ms`) · Prism `82.8 ms` p50 · `105B` `299 ms` p50 · `saaras:v4` `332 ms` p50 · Pro runway `+5745 / +5796 ms`.
+- **Textbook `saaras:v4` auto-language A/B (`a6b30eed00` vs `295893e13d`):**
+  - Same Bengali–Hindi code-mix detected as `hi-IN` (`20261227_8d18a0e7-f205-4abd-9fe9-8f264939073e`): *"পয়সা গাছে হবে না"* → `"पौशा गाछी होगे ना?"` (`105B` invented a place called `"पौशा गाछी"`).
+  - Detected as `bn-IN` (`20261227_3e34eac9-f21c-4fc0-96fe-9323b0e3ef1b`): nailed `"গাছে পয়সা ওগে না"` (`105B` immediately understood `"पेड़ पर पैसे नहीं उगते"`).
+- **Urdu (`Perso-Arabic`) cross-script TTS win + splitter fix (`f08c8bafd4`):** `bulbul:v4-flash` synthesized `162` chars of pure Urdu cleanly under `hi-IN` (`20261227_b649352e-5143-418d-abaa-f59d516307be`, `11.52s`, `14.06 ch/s`, `clip=0`, `warn=[]`). Fixed `SENTENCE_SPLIT_RE` in `vanistream/compiler.py` to split on Urdu `۔` (`U+06D4`) and `؟` (`U+061F`).
+- **Bhojpuri → Maithili dialect blend (`8cc8ae5992`):** Asked to *"Speak in Bhojpuri"*, `105B` mixed Maithili (`"छै"`, `"अहाँ के"`, `"करै लेल तैयार छी"`) into Bhojpuri (`"नइखे"`, `"बताउ, कउन सलाह चाही?"`).
+- **Clean post-reset Bengali (`e31127dd9a`):** `0` script-mixing after chat reset (confirming `0fdc023`'s auto-reset fix).
+
+
 

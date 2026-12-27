@@ -160,3 +160,13 @@ def test_empty_emotion_wrappers_stripped():
     assert chunks[0].text == "अब आप खुद को सुरक्षित महसूस कर सकती हैं।"
     assert chunks[0].tags == []
 
+
+def test_split_sentences_supports_urdu_punctuation():
+    urdu = "پیسہ درختوں پر نہیں اگتا، اس لیے خرچ میں احتیاط برتنا بہت ضروری ہے۔ میں آپ کی بجٹ سازی اور بچت میں مدد کرنے کے لیے حاضر ہوں۔ بتائیے آپ کو کس طرح کی رہنمائی چاہیے؟"
+    parts = split_sentences(urdu)
+    assert len(parts) == 3
+    assert parts[0].endswith("۔")
+    assert parts[1].endswith("۔")
+    assert parts[2].endswith("؟")
+
+

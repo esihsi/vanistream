@@ -23,8 +23,8 @@ HIGH_VARIANCE_TAGS = frozenset({"CRY", "COUGH", "whisper", "lust"})
 
 # Matches <tag>, </tag>, or [TAG]
 TAG_PATTERN = re.compile(r"</?([a-zA-Z_]+)>|\[([A-Z_]+)\]")
-# Matches sentence-ending punctuation (including Indic danda ।) plus optional closing tag
-SENTENCE_SPLIT_RE = re.compile(r"([.!?।](?:</[a-zA-Z_]+>)?)\s+")
+# Matches sentence-ending punctuation (Latin, Indic danda ।, Urdu ।/۔/؟) plus optional closing tag
+SENTENCE_SPLIT_RE = re.compile(r"([.!?।۔؟](?:</[a-zA-Z_]+>)?)\s+")
 NON_BREAKING_ABBRS = frozenset(
     {
         "डॉ", "श्री", "प्रो", "पं", "स्व", "सं",
