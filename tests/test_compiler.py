@@ -145,3 +145,18 @@ def test_split_sentences_preserves_abbreviations():
         "She said no.",
         "Let's celebrate!",
     ]
+
+
+def test_empty_emotion_wrappers_stripped():
+    out, changes = normalize_text("<happy></happy> उन मीठी यादों को संजोकर रखना बहुत सुकून भरा है।")
+    assert out == "उन मीठी यादों को संजोकर रखना बहुत सुकून भरा है।"
+    assert any("removed" in c for c in changes)
+
+    nested, _ = normalize_text("  <fear><happy>   </happy></fear>  अब ठीक है।")
+    assert nested == "अब ठीक है।"
+
+    chunks = compile_script("  <happy></happy> अब आप खुद को सुरक्षित महसूस कर सकती हैं।")
+    assert len(chunks) == 1
+    assert chunks[0].text == "अब आप खुद को सुरक्षित महसूस कर सकती हैं।"
+    assert chunks[0].tags == []
+

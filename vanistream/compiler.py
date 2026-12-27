@@ -156,6 +156,16 @@ def normalize_text(
         return replacement
 
     out = angle_sound_re.sub(_replace_sound_tag, out)
+
+    # Strip empty emotion wrappers emitted by LLMs (e.g. "<happy></happy> text")
+    emo_names = "|".join(sorted(VALID_EMOTION_TAGS))
+    empty_emo_re = re.compile(rf"<({emo_names})>\s*</\1>", re.IGNORECASE)
+    while empty_emo_re.search(out):
+        def _drop_empty(m: re.Match[str]) -> str:
+            changes.append(f"tag:{m.group(0)}->removed")
+            return " "
+        out = empty_emo_re.sub(_drop_empty, out)
+
     out = re.sub(r"\s+", " ", out).strip()
 
     return out, changes
@@ -366,7 +376,7 @@ def _balance_tags(pieces: list[str]) -> list[str]:
                     open_tags.remove(tag)
                     cleaned_parts.append(f"</{tag}>")
         cleaned_parts.append(piece[pos:])
-        body = "".join(cleaned_parts)
+        body = "".join(cleaned_parts).strip()
         out.append(prefix + body + "".join(f"</{t}>" for t in reversed(open_tags)))
     return out
 

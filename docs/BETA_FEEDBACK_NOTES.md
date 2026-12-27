@@ -368,3 +368,40 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
 | `gu-IN` | Gujarati | 185.8 ms | 141.0 ms / −11.67 dB | 141.2 ms / +0.72 dB / 7.01 | 0 | `20261226_33d7f5f1-a62d-4f30-af11-08e5f9da9f13` |
 | `pa-IN` | Gurmukhi | 189.8 ms | 131.6 ms / −8.92 dB | 208.2 ms / +1.02 dB / 7.57 | 0 | `20261226_c3709adb-5d7e-4275-b0ea-229f948c55cd` |
 | `od-IN` | Odia | 186.0 ms | 188.3 ms / **−4.70 dB** | 156.5 ms / +0.87 dB / 6.48 | 0 | `20261226_bba095bd-3888-4237-8a45-2171213faeb8` |
+
+---
+
+## Live 12-Turn Hindi Memory Session (`2026-12-27 09:47–09:57 UTC`, `aparna_hi_customer`)
+
+- **Context:** Natural multi-turn storytelling session (childhood school memories, Chhath Puja, grandparents, 1990) across **12 turns**, **36 live TTS streams** (`14` Flash, `22` Pro), and **10 `saaras:v4` STT uploads**.
+- **Reliability & playback wins:** **`gaps=0ms` on 12/12 turns**, `0` API errors, `0` `x-tts-warnings` (`warn=[]` on all 36 segments), `0` gender slips, `0` hostile responses (de-escalation kept replies empathetic even when Prism flagged childhood annoyance as `angry=2.13` on `f268918712`/`3f50dea81a`).
+- **End-to-end latency summary:**
+  - **Perceived TTFA:** `669 ms` p50 / `789 ms` p95 (`557–835 ms`)
+  - **`bulbul:v4-flash` TTFA:** `227 ms` p50 / `736 ms` p95 (max `1612 ms`)
+  - **`bulbul:v4-pro` TTFA:** `253 ms` p50 / `278 ms` p95 (max **`283 ms`** across all 22 Pro segments)
+  - **`sarvam-prism`:** `108 ms` p50 / `198 ms` p95 (`80–219 ms`)
+  - **`sarvam-105b`:** `306 ms` p50 / `441 ms` p95 (`234–451 ms`)
+  - **`saaras:v4` STT:** `644 ms` p50 / `858 ms` p95 (`255–860 ms`)
+  - **Pro runway margin:** `+5142 ms` to `+8378 ms` (median `+6224 ms`)
+- **Fixes verified live from prior sessions:**
+  - Empty-LLM fallback fired cleanly on `e95b18d610` (`09:52:38.146`), speaking a polite Flash apology in `644 ms` instead of dead silence.
+  - Base64 padding log fix confirmed on `3f50dea81a` `pro_beat_1` (`20261227_483a1f66-5469-47eb-a47c-101807d9fac2`), which logged `first_pcm bytes=8942` (even).
+
+### Finding 21 — `bulbul:v4-pro` `<happy>` clips silently *without* `[LAUGH]` (`warn=[]`) + 3rd Flash `1.6s` tail spike
+- **`9 / 36` (25.0%)** segments required client-side `-1.0 dBTP` limiting, and **`2` plain `<happy>` Pro segments hit `0.0 dBFS` with `warn=[]` and no `[LAUGH]`**:
+  - `8bee9211c4` `pro_beat_2` (`20261227_1b6cdc4b-120b-48c7-9bf6-09e1fd25b0e6`): `dur=7.36s`, `rms=-17.33 dB`, **`peak=0.0 dB`, `clip=5`**, `warn=[]`
+  - `7791014d41` `pro_beat_1` (`20261227_f376247a-dab8-4c9d-ac0d-bc1aa8304c5f`): `dur=5.84s`, `rms=-16.67 dB`, **`peak=0.0 dB`, `clip=4`**, `warn=[]`
+- **3rd verified `bulbul:v4-flash` `1.6s` TTFA tail spike:**
+  - `b7171aded3` `flash_continuation` #3 (`20261227_8b61696b-aa63-4b7f-9287-0bbfcd1cc505`): **`ttfa=1612 ms`, `first_byte=1517 ms`, `total=1893 ms`** for `3.44s` audio (~7× Flash's `227 ms` median), while `bulbul:v4-pro` never exceeded `283 ms`.
+- **Loudness transitions observed:** `a6921389b0` dropped **`4.31 dB`** from Flash (`-14.72 dB`) to neutral Pro (`-19.03 dB`), and `0db87615ae` dropped **`11.49 dB`** into `<whisper>` (`-17.87` → `-29.36 dB`, `20261227_650a76a6-61b0-4736-88f5-db90ad0e608a`).
+
+### Finding 22 — `saaras:v4` (`hi-IN`) Chhath Puja homophone (`सूप` → `"soup"`) & 4× storytelling 28s truncations
+- **Cultural homophone error (`20261227_e69a3e42-d9d9-4196-94cf-134d3b7ef6b4`):** During a Chhath Puja story, **`"सूप"`** (the bamboo winnowing tray, *soop*) was transcribed as English **`"soup"`** — causing `105B` to reply **`"वह स्वादिष्ट soup"`** (*"that delicious soup"*). When the user corrected it next turn (`20261227_2a9cfe3f-0c12-44ec-b148-d61d2ba48335`), STT garbled the correction into `"टुंगा"`.
+- **4 / 10 utterances hit our `28s` auto-stop** (`09:47:27`, `09:51:56`, `09:53:35`, `09:56:00`), preventing `saaras:v4` HTTP 400 errors but cutting heartfelt stories mid-sentence (`"यदि मैं..."`, `"हम लोग तो खुशी से..."`). Strong UX signal for streaming/chunked STT on storytelling flows.
+
+### Finding 23 — `sarvam-105b` empty retry, empty `<happy></happy>` wrapper, & false cross-day memory claim
+- **2nd reproducible empty completion (`e95b18d610`, `234.2 ms`, `hist=12`):** Returned empty even after 1× retry on noisy ASR (`"ए soup, वो दूसरा चीज़ बोल दी टुंगा"`). Caught cleanly by `llm_empty_fallback`.
+- **Empty `<happy></happy>` wrapper (`7791014d41`, `pro_beat_2`, `20261227_1ea10926-7c02-4764-bccf-53522f627f5c`):** `"<happy></happy> उन मीठी यादों को संजोकर रखना बहुत सुकून भरा है।"` — `bulbul:v4-pro` handled it cleanly (`warn=[]`, `clip=0`). Now stripped automatically in `vanistream/compiler.py` (`normalize_text()`), alongside trimming leading whitespace in `_balance_tags()`.
+- **False cross-day memory claim (`d30de9c263` → `b7171aded3`):** Asked *"क्या आपने कल की हर बात सजोकर रखी है?"*, `105B` promised *"मैंने आपकी हर एक याद को बहुत ध्यान से सहेज कर रखा है"* and then reframed a message from **7 minutes earlier in the same session** (`09:50`) as **"कल" (yesterday)**. Fixed via explicit session-only memory rule in `vanistream/sarvam_client.py`.
+- **Duplicate-input memory bloat:** Rapid consecutive identical submissions (`f268918712` → `3f50dea81a`, `0db87615ae` → `ba7e973db0`) pushed duplicates into `chatHistory`. Fixed in `web/index.html` by deduplicating consecutive identical user prompts while still allowing audio replay.
+

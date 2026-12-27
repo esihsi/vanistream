@@ -980,10 +980,17 @@
             } else if (evt.event === "turn_complete") {
               const isEmptyFallback = evt.telemetry?.degraded_reason === "llm_empty_fallback";
               if (!useDirect && pendingReply && !turnFailedOrCancelled && !isEmptyFallback) {
-                chatHistory.push({ role: "user", content: text.slice(0, 600) });
-                chatHistory.push({ role: "assistant", content: pendingReply });
-                if (chatHistory.length > MAX_HISTORY_MESSAGES) {
-                  chatHistory = chatHistory.slice(-MAX_HISTORY_MESSAGES);
+                const userSlice = text.slice(0, 600);
+                const prevUser = chatHistory.length >= 2 ? chatHistory[chatHistory.length - 2] : null;
+                if (prevUser && prevUser.role === "user" && prevUser.content === userSlice) {
+                  chatHistory[chatHistory.length - 1] = { role: "assistant", content: pendingReply };
+                  appendLog(`  NOTE [memory]: duplicate prompt deduplicated in chatHistory (hist=${chatHistory.length})`);
+                } else {
+                  chatHistory.push({ role: "user", content: userSlice });
+                  chatHistory.push({ role: "assistant", content: pendingReply });
+                  if (chatHistory.length > MAX_HISTORY_MESSAGES) {
+                    chatHistory = chatHistory.slice(-MAX_HISTORY_MESSAGES);
+                  }
                 }
                 updateMemoryBadge();
               }
