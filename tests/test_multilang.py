@@ -127,3 +127,48 @@ def test_localized_empty_fallbacks_and_script_mix_detector():
     assert set(scripts2) == {"Bengali", "Devanagari"}
     assert "दुल्हनিয়া" in spliced2
 
+
+async def test_english_translation_override_prompt():
+    import json
+    import httpx
+    from vanistream.sarvam_client import SarvamClient
+
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"opener": "Sure.", "beat2": "Here it is."}'}}]},
+        )
+
+    client = SarvamClient(Settings(mode="live", sarvam_api_key="test"))
+    await client.aclose()
+    client._client = httpx.AsyncClient(
+        base_url="https://api.sarvam.ai",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        await client.compose_two_beat_reply(
+            user_text="आपको English में translate करना होगा। तुम कैसे हो?",
+            emotion="neutral",
+            language_code="bn-IN",
+            use_pro_tags=False,
+        )
+        sys_msg_en = captured[-1]["messages"][0]["content"]
+        assert "URGENT TURN OVERRIDE" in sys_msg_en
+        assert "ENGLISH" in sys_msg_en
+
+        await client.compose_two_beat_reply(
+            user_text="आज मौसम अच्छा है।",
+            emotion="neutral",
+            language_code="bn-IN",
+            use_pro_tags=False,
+        )
+        sys_msg_bn = captured[-1]["messages"][0]["content"]
+        assert "URGENT TURN OVERRIDE" not in sys_msg_bn
+        assert "ONLY Bengali script" in sys_msg_bn
+    finally:
+        await client.aclose()
+
+

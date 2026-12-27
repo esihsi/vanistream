@@ -343,17 +343,37 @@ class SarvamClient:
         except ValueError:
             canon_lang = language_code
             spec = None
+        explicit_en = bool(
+            re.search(
+                r"(?:\b(?:translate|explain|speak|reply|answer|write)\b.{0,24}\benglish\b"
+                r"|\benglish\b.{0,20}(?:translate|explain|बोल|बता|समझ|अनुवाद|कर))",
+                user_text or "",
+                re.IGNORECASE,
+            )
+        )
+        translation_override = (
+            "URGENT TURN OVERRIDE: The user explicitly requested ENGLISH output on this turn. "
+            "Both 'opener' and 'beat2' MUST be written strictly in English (Latin script) — "
+            "ignore the language/script of earlier history turns, and NEVER merely promise in another language to translate. "
+            if explicit_en
+            else (
+                "If the user explicitly asks to translate, explain, or reply in a specific language or dialect "
+                "(e.g. 'translate to English', 'English में बोलिए'), that request takes ABSOLUTE PRIORITY over both "
+                "language_code and prior history turns — write both 'opener' and 'beat2' directly in that requested "
+                "language and script, never just promising to translate in another language. "
+            )
+        )
         if spec and spec.code != "en-IN":
             lang_rule = (
-                f"CRITICAL LANGUAGE & SCRIPT LOCK: Respond in {spec.name} ({canon_lang}) using ONLY {spec.script_name} script "
+                f"{translation_override}"
+                f"Otherwise, CRITICAL LANGUAGE & SCRIPT LOCK: Respond in {spec.name} ({canon_lang}) using ONLY {spec.script_name} script "
                 f"(never mix characters from other Indic scripts inside a sentence or word — no cross-script chimeras), "
-                f"even if earlier turns in history used a different language/script, "
-                f"UNLESS the user explicitly asks to reply in another Indian language or dialect (in which case use ONLY that target language's native script). "
+                f"even if earlier turns in history used a different language/script. "
             )
         else:
             lang_rule = (
-                f"Respond in natural code-mixed style matching language_code='{canon_lang}' by default, "
-                "UNLESS the user asks to reply in another Indian language or dialect (in which case answer directly in that requested language/dialect using its native script). "
+                f"{translation_override}"
+                f"Otherwise, respond in natural code-mixed style matching language_code='{canon_lang}'. "
             )
         system_prompt = system_prompt_override or (
             "You are Vani (VaniStream), a calm, helpful Indian voice assistant — NEVER confuse yourself with the user; "

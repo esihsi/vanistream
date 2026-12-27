@@ -452,5 +452,22 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
 - **Bhojpuri → Maithili dialect blend (`8cc8ae5992`):** Asked to *"Speak in Bhojpuri"*, `105B` mixed Maithili (`"छै"`, `"अहाँ के"`, `"करै लेल तैयार छी"`) into Bhojpuri (`"नइखे"`, `"बताउ, कउन सलाह चाही?"`).
 - **Clean post-reset Bengali (`e31127dd9a`):** `0` script-mixing after chat reset (confirming `0fdc023`'s auto-reset fix).
 
+---
+
+### Finding 28 — `0 / 4` English-translation compliance under sticky Bengali history + Bengali Flash `clip=3` (`2026-12-27 10:28–10:30 UTC`)
+- **Context:** **4 turns · 17 TTS segments** (`16` live, `1` cache hit at `1 ms` on `9f34d0b6a3`) · **5 `saaras:v4` STT calls**, **`gaps=0ms` on 4/4 turns**, `warn=[]` on all 17 segments, perceived TTFA **`577–702 ms`**.
+- **Instruction-following failure (`0 / 4` English compliance):** Every turn explicitly asked for **English**, yet `sarvam-105b-conversations` answered in **Bengali** 4/4 times:
+  - `7502a9ed31`: *"English-এ translate করনা হ্যায়"* → Bengali reply (also emitted `<whisper></whisper>` on pre-`0c074a5` client)
+  - `0a2ca24097`: *"Explain in English."* → Bengali reply
+  - `15ae92a06d` *(Hindi input!)*: *"आपको English में translate करना होगा"* → promised in **Bengali** *"আমি ইংরেজিতে অনুবাদ করে দেব"* ("I will translate into English") and gave **Bengali**
+  - `9f34d0b6a3` *(Hindi input!)*: *"इसको आप English में translate कीजिए"* → promised in **Bengali** *"আমি ইংরেজিতে অনুবাদ করে দিচ্ছি"* and translated into **Bengali** (`তুমি কেমন আছো?`, `আমি ভালো আছি।`, `আপনি আমার বাড়িতে আসবেন।`)
+- **Takeaway for Sarvam team:** Once several Bengali turns sit in `history` (`hist=8..12`), `105B` treats language momentum as stronger than explicit user translation requests — even contradicting itself in the same sentence. Tightened VaniStream's prompt in `vanistream/sarvam_client.py` with an explicit `URGENT TURN OVERRIDE` when the user asks to translate/explain/speak in English.
+- **New Bengali `bulbul:v4-flash` silent `0.0 dBFS` clip (`warn=[]`) + `[SIGH]` peak (`3 / 16` limited):**
+  - `15ae92a06d` `flash_opener` (`20261227_e11a6fad-637d-4d02-9e1c-e158add7ea51`, Bengali Flash neutral, `4.88s`): `rms=-18.71 dB`, **`peak=0.0 dB`, `clip=3`**, `warn=[]`
+  - `7502a9ed31` `pro_beat_3` (`20261227_fced6566-e456-4707-a875-e3049ccd5ab2`, Bengali Pro `[SIGH]`, `5.68s`): `rms=-18.06 dB`, **`peak=-0.1 dB`**, `warn=[]` (echoes Finding 11)
+  - `7502a9ed31` `flash_opener` (`20261227_d063a2a1-3453-4598-bc65-509a527e2cdd`, Bengali Flash): `peak=-0.6 dB`
+- **Positive TTS + trilingual STT signals:** `9f34d0b6a3` cleanly synthesized English `"How are you?"` (`20261227_4ea40835-1726-480f-a888-13dcc2861034`, `0.72s`, `16.67 ch/s`) inside a Bengali turn. Under `bn-IN`, `saaras:v4` transcribed trilingual (`hi+en+bn`) speech phonetically in Bengali script (`20261227_cba23c91-578f-4b5f-8c38-81b6487e1b65`), and `105B` still understood the intent.
+
+
 
 
