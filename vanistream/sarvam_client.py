@@ -212,6 +212,128 @@ def _parse_two_beat_json(content: str) -> tuple[str, str]:
     return opener, beat2
 
 
+_TRANSLATION_LANG_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("English", r"\benglish\b|अंग्रेजी|अंग्रेज़ी|ইংরেজি"),
+    ("Hindi", r"\bhindi\b|हिंदी|हिन्दी|হিন্দি"),
+    ("Bengali", r"\bbengali\b|\bbangla\b|बंगाली|बंगला|বাংলা"),
+    ("Marathi", r"\bmarathi\b|मराठी"),
+    ("Gujarati", r"\bgujarati\b|गुजराती|ગુજરાતી"),
+    ("Punjabi", r"\bpunjabi\b|पंजाबी|ਪੰਜਾਬੀ"),
+    ("Tamil", r"\btamil\b|तमिल|தமிழ்"),
+    ("Telugu", r"\btelugu\b|तेलुगु|తెలుగు"),
+    ("Kannada", r"\bkannada\b|कन्नड़|ಕನ್ನಡ"),
+    ("Malayalam", r"\bmalayalam\b|मलयालम|മലയാളം"),
+    ("Odia", r"\bodia\b|\boriya\b|ओड़िया|उड़िया|ଓଡ଼ିଆ"),
+    ("Urdu", r"\burdu\b|उर्दू|اردو"),
+    ("Bhojpuri", r"\bbhojpuri\b|भोजपुरी"),
+)
+_TRANSLATION_SCRIPT_MAP: dict[str, str] = {
+    "English": "Latin",
+    "Hindi": "Devanagari",
+    "Bengali": "Bengali",
+    "Marathi": "Devanagari",
+    "Gujarati": "Gujarati",
+    "Punjabi": "Gurmukhi",
+    "Tamil": "Tamil",
+    "Telugu": "Telugu",
+    "Kannada": "Kannada",
+    "Malayalam": "Malayalam",
+    "Odia": "Odia",
+    "Urdu": "Perso-Arabic",
+    "Bhojpuri": "Devanagari",
+}
+_LANG_ALT = "|".join(f"(?:{p})" for _, p in _TRANSLATION_LANG_PATTERNS)
+_TRANS_VERB_RE = re.compile(
+    r"\b(?:translate|transfer|convert|explain|speak|reply|answer|write)\b"
+    r"|अनुवाद|समझा|समझ|बोलिए|बोलना|बोलो|बताइए|बताओ|करना है|कीजिए|করতে|বলুন",
+    re.IGNORECASE,
+)
+_SOURCE_SKIP_RE = re.compile(
+    r"कहते हैं|कहती हैं|कहता हूँ|बोलूँगी|बोल रहा हूँ|बोल रही हूँ|कविता बोल|गाने के|गाना बोल|की\s+\d*\s*line|की\s+कविता",
+    re.IGNORECASE,
+)
+_ONLY_CLAUSE_RE = re.compile(
+    rf"(?:सिर्फ|केवल|\bonly\b|\bjust\b)\s+(?:in\s+|into\s+)?({_LANG_ALT})(?:\s+में|\b)",
+    re.IGNORECASE,
+)
+_EN_TARGET_RE = re.compile(
+    r"(?:\b(?:translate|transfer|convert|explain|speak|reply|answer|write)\b|अनुवाद\s+करना\s+है|explain\s+करना\s+है|translate\s+करना\s+है)"
+    r"\s*(?:it\s+|this\s+|these\s+|them\s+)?(?:into|in|to)?\s*(.+)",
+    re.IGNORECASE,
+)
+_INDIC_TARGET_RE = re.compile(
+    rf"((?:(?:{_LANG_ALT})[\s,औरand/एवंभीमें]+)+)\s*(?:में|मे)\s*(?:भी\s+)?(?:explain|translate|transfer|convert|अनुवाद|बोलिए|बोलना|बताइए|बताओ|कीजिए|करना|करो|कर)",
+    re.IGNORECASE,
+)
+
+
+def _find_lang_names(segment: str) -> list[str]:
+    hits: list[tuple[int, str]] = []
+    for name, pat in _TRANSLATION_LANG_PATTERNS:
+        m = re.search(pat, segment, re.IGNORECASE)
+        if m:
+            hits.append((m.start(), name))
+    hits.sort()
+    return [name for _, name in hits]
+
+
+def extract_target_languages(user_text: str) -> list[str]:
+    """Extract only requested *target* languages for translation/explanation prompts.
+
+    Ignores source-language mentions (e.g. 'हिंदी की कविता… English में explain') and
+    honors exclusive cues ('सिर्फ हिंदी में', 'only in English').
+    """
+    text = user_text or ""
+    if not text.strip():
+        return []
+    only_hits: list[str] = []
+    for m in _ONLY_CLAUSE_RE.finditer(text):
+        for name in _find_lang_names(m.group(1)):
+            if name not in only_hits:
+                only_hits.append(name)
+    if only_hits and _TRANS_VERB_RE.search(text):
+        return only_hits
+
+    targets: list[str] = []
+
+    def _add(names: list[str]) -> None:
+        for name in names:
+            if name not in targets:
+                targets.append(name)
+
+    for sent in (s.strip() for s in re.split(r"[.!?।۔؟\n]+", text) if s.strip()):
+        if not _TRANS_VERB_RE.search(sent):
+            continue
+        clauses = [c.strip() for c in re.split(r"[,;]+", sent) if c.strip()]
+        matched_in_sent = False
+        for m in _INDIC_TARGET_RE.finditer(sent):
+            seg = m.group(1)
+            prefix = sent[: m.start()]
+            # Skip source-language sub-clauses immediately preceding this match
+            local_prefix = prefix.rsplit(",", 1)[-1]
+            if not _SOURCE_SKIP_RE.search(local_prefix + " " + seg + sent[m.end() : m.end() + 12]):
+                _add(_find_lang_names(seg))
+                matched_in_sent = True
+        if not matched_in_sent:
+            for m in _EN_TARGET_RE.finditer(sent):
+                names = _find_lang_names(m.group(1))
+                if names:
+                    _add(names)
+                    matched_in_sent = True
+        if not matched_in_sent and not _SOURCE_SKIP_RE.search(sent):
+            names = _find_lang_names(sent)
+            if names:
+                _add(names)
+        if re.search(r"(?:explain|translate|transfer|convert|अनुवाद)\s*(?:करना|कीजिए|करो|in|to|into)", sent, re.IGNORECASE):
+            for clause in clauses:
+                if _SOURCE_SKIP_RE.search(clause):
+                    continue
+                if re.search(r"(?:में|in\b|into\b|to\b|explain|translate|अनुवाद|बोल)", clause, re.IGNORECASE):
+                    _add(_find_lang_names(clause))
+
+    return sorted(targets, key=lambda name: (0 if name == "English" else 1, name))
+
+
 class SarvamClient:
     """Async HTTP client for Sarvam's 4 core APIs used by VaniStream."""
 
@@ -343,65 +465,16 @@ class SarvamClient:
         except ValueError:
             canon_lang = language_code
             spec = None
-        requested_langs = {
-            lang_name
-            for lang_name, pat in (
-                ("English", r"\benglish\b|अंग्रेजी|अंग्रेज़ी|ইংরেজি"),
-                ("Hindi", r"\bhindi\b|हिंदी|हिन्दी|হিন্দি"),
-                ("Bengali", r"\bbengali\b|\bbangla\b|बंगाली|बंगला|বাংলা"),
-                ("Marathi", r"\bmarathi\b|मराठी"),
-                ("Gujarati", r"\bgujarati\b|गुजराती|ગુજરાતી"),
-                ("Punjabi", r"\bpunjabi\b|पंजाबी|ਪੰਜਾਬੀ"),
-                ("Tamil", r"\btamil\b|तमिल|தமிழ்"),
-                ("Telugu", r"\btelugu\b|तेलुगु|తెలుగు"),
-                ("Kannada", r"\bkannada\b|कन्नड़|ಕನ್ನಡ"),
-                ("Malayalam", r"\bmalayalam\b|मलयालम|മലയാളം"),
-                ("Odia", r"\bodia\b|\boriya\b|ओड़िया|उड़िया|ଓଡ଼ିଆ"),
-                ("Urdu", r"\burdu\b|उर्दू|اردو"),
-                ("Bhojpuri", r"\bbhojpuri\b|भोजपुरी"),
-            )
-            if re.search(pat, user_text or "", re.IGNORECASE)
-        }
-        has_translate_intent = bool(
-            re.search(
-                r"\b(?:translate|transfer|convert|explain|meaning|speak|reply|answer|write)\b"
-                r"|अनुवाद|मतलब|अर्थ|समझ|बता|बोल|অনুবাদ|অর্থ",
-                user_text or "",
-                re.IGNORECASE,
-            )
-        )
-        multi_lang_translate = has_translate_intent and len(requested_langs) >= 2
-        explicit_en = (not multi_lang_translate) and bool(
-            re.search(
-                r"(?:\b(?:translate|transfer|convert|explain|speak|reply|answer|write)\b.{0,24}\benglish\b"
-                r"|\benglish\b.{0,20}(?:translate|transfer|convert|explain|बोल|बता|समझ|अनुवाद|कर))",
-                user_text or "",
-                re.IGNORECASE,
-            )
-        )
+        target_langs = extract_target_languages(user_text)
+        multi_lang_translate = len(target_langs) >= 2
+        single_target = target_langs[0] if len(target_langs) == 1 else None
         if system_prompt_override:
             system_prompt = system_prompt_override
         elif multi_lang_translate:
-            script_map = {
-                "English": "Latin",
-                "Hindi": "Devanagari",
-                "Bengali": "Bengali",
-                "Marathi": "Devanagari",
-                "Gujarati": "Gujarati",
-                "Punjabi": "Gurmukhi",
-                "Tamil": "Tamil",
-                "Telugu": "Telugu",
-                "Kannada": "Kannada",
-                "Malayalam": "Malayalam",
-                "Odia": "Odia",
-                "Urdu": "Perso-Arabic",
-                "Bhojpuri": "Devanagari",
-            }
-            ordered_langs = sorted(requested_langs, key=lambda name: (0 if name == "English" else 1, name))
             t_fan = time.perf_counter()
 
             async def _translate_one(target_name: str) -> tuple[str, str]:
-                target_script = script_map.get(target_name, "native")
+                target_script = _TRANSLATION_SCRIPT_MAP.get(target_name, "native")
                 sys_one = (
                     f"You are a concise translator. Translate and briefly explain the poetry or core sentences "
                     f"in the user's message strictly into {target_name} using ONLY {target_script} script. "
@@ -443,7 +516,7 @@ class SarvamClient:
                 val = re.sub(rf"^{re.escape(target_name)}\s*[:\-–]\s*", "", val, flags=re.I).strip()
                 return target_name, val
 
-            results = await asyncio.gather(*(_translate_one(name) for name in ordered_langs))
+            results = await asyncio.gather(*(_translate_one(name) for name in target_langs))
             wall_ms = round((time.perf_counter() - t_fan) * 1000.0, 1)
             non_empty = [(name, txt) for name, txt in results if txt]
             if not non_empty:
@@ -453,31 +526,45 @@ class SarvamClient:
             opener = f"Here is the translation in {joined_labels}."
             beat2 = " ".join(f"{name}: {txt}" for name, txt in non_empty)
             return opener, beat2, wall_ms
-        elif explicit_en:
-            # Zero Devanagari/Indic tokens in system prompt so sarvam-105b-conversations
-            # is not primed back into Hindi when translating mixed Indic input (Finding 29).
+        elif single_target:
+            # Zero cross-script priming tokens so sarvam-105b-conversations stays locked
+            # to the single requested target language (Findings 29 & 31).
+            target_script = _TRANSLATION_SCRIPT_MAP.get(single_target, "native")
             en_tone = resolve_assistant_tone(emo_key)
-            en_tag_rule = (
-                "Keep 'beat2' strictly in plain English (Latin script only) with clear translations and a brief explanation. "
-                "Do not include any non-English script, and do not copy untranslated Hindi/Bengali sentences verbatim."
-                if not use_pro_tags
-                else (
-                    "Keep 'beat2' strictly in English (Latin script only) with clear translations and a brief explanation; "
-                    "optional subtle tags (<happy>, <sad>, <whisper>, [LAUGH], [SIGH]) are allowed around full English sentences. "
+            if single_target == "English":
+                en_tag_rule = (
+                    "Keep 'beat2' strictly in plain English (Latin script only) with clear translations and a brief explanation. "
                     "Do not include any non-English script, and do not copy untranslated Hindi/Bengali sentences verbatim."
+                    if not use_pro_tags
+                    else (
+                        "Keep 'beat2' strictly in English (Latin script only) with clear translations and a brief explanation; "
+                        "optional subtle tags (<happy>, <sad>, <whisper>, [LAUGH], [SIGH]) are allowed around full English sentences. "
+                        "Do not include any non-English script, and do not copy untranslated Hindi/Bengali sentences verbatim."
+                    )
                 )
-            )
-            system_prompt = (
-                "You are Vani (VaniStream), a calm, helpful voice assistant. "
-                "CRITICAL: Respond strictly in English (Latin script ONLY). "
-                "Translate every non-English sentence in the user's message faithfully into natural English, "
-                "and briefly explain the full meaning in English. "
-                "Never repeat non-English sentences untranslated, and never claim you translated text if any non-English words remain. "
-                "Use prior conversation turns only for context within this session; never claim persistent cross-day memory. "
-                "Return STRICT non-empty JSON with two string keys: 'opener' and 'beat2'. "
-                "'opener' must be a short, natural English sentence (8-16 words, no tags) acknowledging the request. "
-                f"Target tone: {en_tone}. {en_tag_rule}"
-            )
+                system_prompt = (
+                    "You are Vani (VaniStream), a calm, helpful voice assistant. "
+                    "CRITICAL: Respond strictly in English (Latin script ONLY). "
+                    "Translate every non-English sentence in the user's message faithfully into natural English, "
+                    "and briefly explain the full meaning in English. "
+                    "Never repeat non-English sentences untranslated, and never claim you translated text if any non-English words remain. "
+                    "Return STRICT non-empty JSON with two string keys: 'opener' and 'beat2'. "
+                    "'opener' must be a short, natural English sentence (8-16 words, no tags) acknowledging the request. "
+                    f"Target tone: {en_tone}. {en_tag_rule}"
+                )
+            else:
+                system_prompt = (
+                    f"You are Vani (VaniStream), a calm, helpful voice assistant. "
+                    f"CRITICAL: Respond strictly in {single_target} ({target_script} script ONLY). "
+                    f"Translate and briefly explain the core sentences in the user's message faithfully into natural {single_target} "
+                    f"using ONLY {target_script} script. "
+                    f"Ignore meta-instructions mentioning other languages, never copy untranslated source sentences verbatim, "
+                    f"and never reply in Hindi/English unless {single_target} is the target. "
+                    f"Return STRICT non-empty JSON with two string keys: 'opener' and 'beat2'. "
+                    f"'opener' must be a short, natural {single_target} sentence (6-14 words, no tags) in {target_script} script. "
+                    f"'beat2' must give the crisp {single_target} translation/explanation (1-3 sentences, under 320 chars) in {target_script} script. "
+                    f"Target tone: {en_tone}."
+                )
         else:
             if spec and spec.code != "en-IN":
                 lang_rule = (
@@ -512,7 +599,7 @@ class SarvamClient:
                 f"Target assistant tone: {target_tone}. {tag_instruction}"
             )
         messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
-        if history:
+        if history and not single_target:
             for item in history[-12:]:
                 role = str(item.get("role", "")).strip().lower()
                 content = str(item.get("content", "")).strip()[:600]

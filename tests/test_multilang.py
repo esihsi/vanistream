@@ -217,3 +217,78 @@ async def test_english_translation_override_prompt():
         await client.aclose()
 
 
+async def test_extract_target_languages_and_single_target_lock():
+    import json
+    import httpx
+    from vanistream.sarvam_client import SarvamClient, extract_target_languages
+
+    # df084e0044: ignores source mention "हिंदी की 2 line कविता"
+    assert extract_target_languages(
+        "अभी मैं हिंदी की 2 line कविता बोलूँगी, उसको आपको English में explain करना है। "
+        "बल दो, मन दो, ज्ञान अटल दो, रखे सदा माँ तेरी आन। "
+        "इसको English में और बंगाली में explain कीजिए।"
+    ) == ["English", "Bengali"]
+
+    # 2c6d735656 pattern: exclusive cue "सिर्फ हिंदी में" overrides earlier mentions
+    assert extract_target_languages(
+        "अंग्रेजी, बंगाली और गुजराती की जगह सिर्फ हिंदी में translate कीजिए।"
+    ) == ["Hindi"]
+
+    # 2f4c4ed522 pattern: skips source-language "कहते हैं" clause
+    assert extract_target_languages(
+        "बंगाली में इसे क्या कहते हैं, इसको English में explain कीजिए।"
+    ) == ["English"]
+
+    # 33434dc0cd pattern: single-target Bengali alias "बंगला"
+    assert extract_target_languages("इस कविता को बंगला में translate कीजिए।") == ["Bengali"]
+
+    # 4d268540d6: explicit English + Hindi + Bengali
+    assert extract_target_languages(
+        "यहाँ मैं एक poetry बोलूँगी जो English में है, बच्चों की poetry है। "
+        "उसको आपको हिंदी, बंगाली में explain करना है, translate करना है। "
+        "और English में भी बोलना है। Twinkle twinkle little star."
+    ) == ["English", "Bengali", "Hindi"]
+
+    # 17c56732de, 647d52a5f1, and non-translation chat
+    assert extract_target_languages(
+        "आपको उसको English, हिंदी और बंगाली में explain करना है।"
+    ) == ["English", "Bengali", "Hindi"]
+    assert extract_target_languages(
+        "इन पूरे sentence को आप English में transfer कीजिए। Explain कीजिए English में।"
+    ) == ["English"]
+    assert extract_target_languages("आज बारिश बहुत अच्छी हो रही है, मुझे हिंदी गाने पसंद हैं।") == []
+
+    # Single-target non-English translation must drop sticky history and lock to Bengali script
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"opener": "নিশ্চয়ই।", "beat2": "অনুবাদ।"}'}}]},
+        )
+
+    client = SarvamClient(Settings(mode="live", sarvam_api_key="test"))
+    await client.aclose()
+    client._client = httpx.AsyncClient(
+        base_url="https://api.sarvam.ai",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        await client.compose_two_beat_reply(
+            user_text="इस वाक्य को बंगला में translate कीजिए।",
+            emotion="neutral",
+            language_code="hi-IN",
+            use_pro_tags=False,
+            history=[
+                {"role": "user", "content": "पिछली बात हिंदी में थी।"},
+                {"role": "assistant", "content": "जी बिल्कुल, मैं हिंदी में बता रही हूँ।"},
+            ],
+        )
+        msgs = captured[-1]["messages"]
+        assert len(msgs) == 2  # system + current user only; sticky Hindi history dropped
+        assert "strictly in Bengali (Bengali script ONLY)" in msgs[0]["content"]
+    finally:
+        await client.aclose()
+
+

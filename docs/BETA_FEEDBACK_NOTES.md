@@ -500,6 +500,23 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   - Plus `2ca954c2d5` `flash_continuation` #4 (`20261227_783fc5ff-d4f7-4a89-bd12-74954a9b1866`): `peak=-0.8 dB`.
 - **Minor `saaras:v4` poem slip (`20261227_4444a544-5f47-4b4b-8304-5a5a34f8d112`):** `"रखे सदा माँ तेरी आन"` → `"रखे सदा माँ तेरी यान"`.
 
+---
+
+### Finding 31 — Parallel fan-out verified, first `1486 ms` Pro tail spike masked by Flash runway & 3rd consecutive Bengali Flash `0.0 dBFS` clip (`2026-12-27 10:53–10:58 UTC`)
+- **Context:** **4 turns · 21 TTS segments · `144.64s` total audio** running `da60a6e` (**`gaps=0ms` on 4/4 turns**, `warn=[]` on all 21 segments).
+- **Parallel single-target `asyncio.gather()` fan-out verified live (`da60a6e`):**
+  - `df084e0044`: `538 ms` perceived TTFA, `292.9 ms` parallel `105B`, pure `English:` / `Bengali:` / `Hindi:` scripts, `6` segs, `41.52s` audio in `2030 ms` (`20.5×` RT), `2` limited (`-0.5`, `-0.4 dB`), `0` hard clips.
+  - `2c6d735656`: `595 ms` perceived TTFA, `313.8 ms` parallel `105B`, pure 4-script `English:` / `Bengali:` / `Gujarati:` / `Hindi:`, `8` segs, `66.56s` audio in `2174 ms` (`30.6×` RT), `4` limited (`-0.9`, `-0.9`, `-0.5`, `-0.4 dB`), `0` hard clips.
+  - `2f4c4ed522`: `570 ms` perceived TTFA, `303.3 ms` `105B`, `4` segs, `25.92s` audio in `1586 ms` (`16.3×` RT), `2` limited (`-0.4`, `0.0 dB`).
+  - `33434dc0cd`: `522 ms` perceived TTFA, `270.1 ms` `105B`, `3` segs, `10.64s` audio in `2152 ms` (`4.9×` RT), `0` limited, `0` hard clips.
+- **First verified `bulbul:v4-pro` `1.48s` TTFA tail spike — hidden cleanly by Flash runway (`33434dc0cd`):**
+  - `pro_beat_1` (`20261227_0bfc6772-269d-4b28-80ea-0249e4a4f7fd`, neutral Pro, `4.24s`): **`ttfa=1486 ms`, `first_byte=1404 ms`, `total=1767 ms`**, **`runway=+2688ms`**.
+  - Flash opener (`20261227_f289ef8a-1135-4408-b42d-7257893f82cf`, `4.00s`, `ttfa=176 ms`) absorbed the entire `1.49s` Pro spike with **`gaps=0ms`** — textbook live proof of VaniStream's Flash-runway architecture!
+- **3rd consecutive session with Bengali `bulbul:v4-flash` silent `0.0 dBFS` clipping (`warn=[]`):**
+  - **`8 / 21` (38.1%)** segments required client-side `-1.0 dBTP` limiting.
+  - `2f4c4ed522` Bengali Flash (`20261227_d3706506-629c-44c0-8e36-8cd45a2bff1e`, `5.92s`): `rms=-18.38 dB`, **`peak=0.0 dB`, `clip=4`**, `warn=[]` (joining Bengali Flash `clip=3` in Finding 28 and `clip=1` in Finding 30).
+- **VaniStream target-language extractor upgrade (`extract_target_languages()`):** Whole-sentence scanning matched source-language mentions (producing extra target columns on `df084e0044`, `2c6d735656`, `2f4c4ed522`) and let single-target Bengali (`33434dc0cd`) fall through to Hindi. Replaced in `vanistream/sarvam_client.py` with a clause-aware target extractor that skips source mentions, honors exclusive cues (*"सिर्फ X में"*), drops sticky chat history on single-target turns, and generalizes strict single-script prompting across all 13 languages.
+
 
 
 
