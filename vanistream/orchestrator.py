@@ -375,10 +375,17 @@ class VaniStreamOrchestrator:
                     rec.prism_route = "flash"
                     rec.degraded_reason = rec.degraded_reason or "llm_empty_fallback"
                     raw = get_empty_fallback_text(lang)
+                    diag = getattr(self.client, "last_llm_empty_diag", None)
+                    diag_str = (
+                        f" req={diag.get('request_id') or '—'} finish={diag.get('finish_reason')} "
+                        f"len={diag.get('content_len')} keys={diag.get('keys')} attempts={diag.get('attempts')}"
+                        if isinstance(diag, dict)
+                        else ""
+                    )
                     emit({
                         "event": "warning",
                         "stage": "llm",
-                        "message": f"Sarvam 105B returned an empty reply; speaking safe Flash fallback ({lang}).",
+                        "message": f"Sarvam 105B returned an empty reply; speaking safe Flash fallback ({lang}).{diag_str}",
                     })
                 else:
                     indic_scripts, spliced_tokens = detect_mixed_indic_scripts(raw)

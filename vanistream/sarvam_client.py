@@ -187,8 +187,22 @@ def resolve_assistant_tone(user_emotion: str) -> str:
     return mapping.get(emo, "calm, natural, and helpful")
 
 
+_ALT_REPLY_KEYS = ("reply", "response", "answer", "message", "text", "content", "output")
+
+
+def _split_plain_two_beat(text: str) -> tuple[str, str]:
+    """Split a plain-text reply into (opener, beat2) at the first sentence boundary."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return "", ""
+    m = re.search(r"([.!?।۔؟])\s+", cleaned)
+    if m and 8 <= m.end() <= 180 and m.end() < len(cleaned):
+        return cleaned[: m.end()].strip(), cleaned[m.end() :].strip()
+    return cleaned, ""
+
+
 def _parse_two_beat_json(content: str) -> tuple[str, str]:
-    """Extract (opener, beat2) from Sarvam 105B JSON content, stripping fences safely."""
+    """Extract (opener, beat2) from Sarvam 105B JSON/text content safely."""
     cleaned = (content or "").strip()
     if not cleaned:
         return "", ""
@@ -202,14 +216,24 @@ def _parse_two_beat_json(content: str) -> tuple[str, str]:
             try:
                 parsed = json.loads(match.group(0))
             except Exception:
-                return cleaned, ""
+                return _split_plain_two_beat(cleaned)
         else:
-            return cleaned, ""
+            return _split_plain_two_beat(cleaned)
     if not isinstance(parsed, dict):
-        return str(parsed).strip(), ""
+        return _split_plain_two_beat(str(parsed))
     opener = str(parsed.get("opener") or "").strip()
     beat2 = str(parsed.get("beat2") or "").strip()
-    return opener, beat2
+    if opener or beat2:
+        return opener, beat2
+    # Recover alternate keys if Sarvam 105B drifted off-schema
+    for key in _ALT_REPLY_KEYS:
+        val = parsed.get(key)
+        if isinstance(val, str) and val.strip():
+            return _split_plain_two_beat(val)
+    for val in parsed.values():
+        if isinstance(val, str) and val.strip():
+            return _split_plain_two_beat(val)
+    return "", ""
 
 
 _TRANSLATION_LANG_PATTERNS: tuple[tuple[str, str], ...] = (
@@ -351,6 +375,7 @@ class SarvamClient:
         )
         self.last_prism_request_id: str | None = None
         self.last_llm_request_id: str | None = None
+        self.last_llm_empty_diag: dict[str, Any] | None = None
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -605,24 +630,31 @@ class SarvamClient:
             )
         messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
         if history and not single_target:
-            for item in history[-12:]:
+            for item in history[-100:]:
                 role = str(item.get("role", "")).strip().lower()
-                content = str(item.get("content", "")).strip()[:600]
+                content = str(item.get("content", "")).strip()[:2000]
                 if role in ("user", "assistant") and content:
                     messages.append({"role": role, "content": content})
         messages.append({"role": "user", "content": user_text})
-        payload = {
+        base_payload = {
             "model": self.settings.llm_model,
             "messages": messages,
-            "temperature": 0.65,
-            "max_tokens": 350,
-            "response_format": {"type": "json_object"},
+            "max_tokens": 450,
         }
+        attempt_specs = (
+            {"temperature": 0.65, "response_format": {"type": "json_object"}},
+            {"temperature": 0.4, "response_format": {"type": "json_object"}},
+            {"temperature": 0.7},  # Plain-text recovery if JSON mode returns empty/truncated
+        )
         total_latency_ms = 0.0
         opener = ""
         beat2 = ""
-        for attempt in range(2):
-            req_payload = payload if attempt == 0 else {**payload, "temperature": 0.4}
+        self.last_llm_empty_diag = None
+        last_finish = ""
+        last_len = 0
+        last_keys: list[str] = []
+        for idx, overrides in enumerate(attempt_specs):
+            req_payload = {**base_payload, **overrides}
             t0 = time.perf_counter()
             resp = await self._client.post("/v2/chat/completions", json=req_payload, timeout=25.0)
             total_latency_ms += (time.perf_counter() - t0) * 1000.0
@@ -635,10 +667,29 @@ class SarvamClient:
             data = resp.json()
             self.last_llm_request_id = _extract_request_id(resp.headers, data)
             choices = data.get("choices") or [{}]
-            content = str(choices[0].get("message", {}).get("content") or "").strip()
+            choice0 = choices[0] if isinstance(choices[0], dict) else {}
+            last_finish = str(choice0.get("finish_reason") or "")
+            content = str((choice0.get("message") or {}).get("content") or "").strip()
+            last_len = len(content)
+            last_keys = []
+            if content.startswith("{"):
+                try:
+                    parsed_obj = json.loads(content)
+                    if isinstance(parsed_obj, dict):
+                        last_keys = sorted(str(k) for k in parsed_obj.keys())[:8]
+                except Exception:
+                    pass
             opener, beat2 = _parse_two_beat_json(content)
             if opener or beat2:
                 break
+        if not (opener or beat2):
+            self.last_llm_empty_diag = {
+                "request_id": self.last_llm_request_id,
+                "finish_reason": last_finish or "unknown",
+                "content_len": last_len,
+                "keys": last_keys,
+                "attempts": len(attempt_specs),
+            }
         return opener, beat2, round(total_latency_ms, 1)
 
     async def transcribe(

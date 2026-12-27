@@ -51,7 +51,7 @@ class SynthesizePayload(BaseModel):
     flash_speaker: str | None = Field(default=None, max_length=80)
     pro_speaker: str | None = Field(default=None, max_length=80)
     turn_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
-    history: list[dict[str, str]] = Field(default_factory=list, max_length=12)
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=100)
 
     @field_validator("text")
     @classmethod
@@ -72,9 +72,9 @@ class SynthesizePayload(BaseModel):
     @classmethod
     def _sanitize_history(cls, value: list[dict[str, str]]) -> list[dict[str, str]]:
         cleaned: list[dict[str, str]] = []
-        for item in value[-12:]:
+        for item in value[-100:]:
             role = str(item.get("role", "")).strip().lower()
-            content = str(item.get("content", "")).strip()[:600]
+            content = str(item.get("content", "")).strip()[:2000]
             if role in ("user", "assistant") and content:
                 cleaned.append({"role": role, "content": content})
         return cleaned

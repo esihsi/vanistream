@@ -147,3 +147,101 @@ def test_sarvam_client_uses_persistent_keepalive_limits():
 
     asyncio.run(check())
 
+
+def test_105b_alternate_keys_plaintext_retry_and_full_history():
+    import json
+    import httpx
+    from vanistream.sarvam_client import SarvamClient, _parse_two_beat_json
+    from vanistream.server import SynthesizePayload
+
+    # Alternate JSON key + plain-text sentence split recovery
+    assert _parse_two_beat_json('{"reply": "नमस्ते आप कैसे हैं। आज मौसम बढ़िया है।"}') == (
+        "नमस्ते आप कैसे हैं।",
+        "आज मौसम बढ़िया है।",
+    )
+    assert _parse_two_beat_json("Sure, here is the answer. It works smoothly.") == (
+        "Sure, here is the answer.",
+        "It works smoothly.",
+    )
+
+    # Full history (>12 messages = 10 full turns) accepted by API payload
+    long_history = []
+    for i in range(10):
+        long_history.append({"role": "user", "content": f"user turn {i}"})
+        long_history.append({"role": "assistant", "content": f"assistant turn {i}"})
+    parsed_payload = SynthesizePayload(text="latest follow-up", history=long_history)
+    assert len(parsed_payload.history) == 20
+
+    async def check_retries():
+        captured: list[dict] = []
+
+        def recover_on_plain(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            captured.append(body)
+            if "response_format" in body:
+                return httpx.Response(
+                    200,
+                    headers={"x-request-id": "req-empty"},
+                    json={"choices": [{"finish_reason": "stop", "message": {"content": ""}}]},
+                )
+            return httpx.Response(
+                200,
+                headers={"x-request-id": "req-ok"},
+                json={"choices": [{"finish_reason": "stop", "message": {"content": "Got it now. Here is your reply."}}]},
+            )
+
+        client = SarvamClient(Settings(mode="live", sarvam_api_key="test"))
+        await client.aclose()
+        client._client = httpx.AsyncClient(
+            base_url="https://api.sarvam.ai",
+            transport=httpx.MockTransport(recover_on_plain),
+        )
+        try:
+            opener, beat2, _ = await client.compose_two_beat_reply(
+                user_text="latest follow-up",
+                emotion="neutral",
+                language_code="en-IN",
+                use_pro_tags=False,
+                history=long_history,
+            )
+            assert len(captured) == 3
+            assert "response_format" in captured[0] and "response_format" in captured[1]
+            assert "response_format" not in captured[2]
+            # system + 20 history messages + latest user message = 22
+            assert len(captured[0]["messages"]) == 22
+            assert opener == "Got it now." and beat2 == "Here is your reply."
+            assert client.last_llm_empty_diag is None
+
+            # If all 3 attempts return empty, last_llm_empty_diag records non-PII clues
+            def always_empty(request: httpx.Request) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    headers={"x-request-id": "req-dead"},
+                    json={"choices": [{"finish_reason": "content_filter", "message": {"content": "{}"}}]},
+                )
+
+            await client.aclose()
+            client._client = httpx.AsyncClient(
+                base_url="https://api.sarvam.ai",
+                transport=httpx.MockTransport(always_empty),
+            )
+            op2, b2, _ = await client.compose_two_beat_reply(
+                user_text="test",
+                emotion="neutral",
+                language_code="en-IN",
+                use_pro_tags=False,
+            )
+            assert op2 == "" and b2 == ""
+            assert client.last_llm_empty_diag == {
+                "request_id": "req-dead",
+                "finish_reason": "content_filter",
+                "content_len": 2,
+                "keys": [],
+                "attempts": 3,
+            }
+        finally:
+            await client.aclose()
+
+    asyncio.run(check_retries())
+
+

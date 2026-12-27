@@ -186,13 +186,13 @@ async def test_deescalation_tone_and_multiturn_history_forwarding(tmp_path):
         history=[
             {"role": "system", "content": "ignored"},
             {"role": "user", "content": "  Neem Karoli Baba  "},
-            {"role": "assistant", "content": "x" * 900},
+            {"role": "assistant", "content": "x" * 2500},
             {"role": "user", "content": "   "},
         ],
     )
     assert len(payload.history) == 2
     assert payload.history[0] == {"role": "user", "content": "Neem Karoli Baba"}
-    assert len(payload.history[1]["content"]) == 600
+    assert len(payload.history[1]["content"]) == 2000
 
     # 3. Orchestrator forwards history into compose_two_beat_reply
     orch, client = _make_orch(tmp_path)

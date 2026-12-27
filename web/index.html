@@ -253,7 +253,7 @@
             <span>1 · Turn Composer</span>
             <span style="display:flex;align-items:center;gap:6px;">
               <span id="userBadge" class="tag" title="Your isolated session ID for telemetry, rate limits, and cancel ownership">user: —</span>
-              <span id="memoryBadge" class="tag">memory: 0/6</span>
+              <span id="memoryBadge" class="tag">memory: 0 turns</span>
               <button type="button" id="newChatBtn" class="btn btn-sm">New Chat</button>
             </span>
           </h2>
@@ -612,12 +612,12 @@
       $("liveLogBox").textContent = "Logs cleared.";
     });
 
-    const MAX_HISTORY_MESSAGES = 12; // 6 user/assistant turns
+    const MAX_HISTORY_MESSAGES = 100; // up to 50 full user/assistant turns
     let chatHistory = [];
     const stripTagsClient = (s) => String(s || "").replace(/<\/?[a-zA-Z_]+>|\[[A-Z_]+\]/g, " ").replace(/\s+/g, " ").trim();
     function updateMemoryBadge() {
       const turns = Math.floor(chatHistory.length / 2);
-      $("memoryBadge").textContent = `memory: ${turns}/6`;
+      $("memoryBadge").textContent = `memory: ${turns} turn${turns === 1 ? "" : "s"}`;
     }
     $("newChatBtn").addEventListener("click", () => {
       chatHistory = [];
@@ -925,7 +925,7 @@
               renderWaterfall(wfBars, cursor + 300);
             } else if (evt.event === "script_compiled") {
               if (!useDirect && evt.full_text) {
-                pendingReply = stripTagsClient(evt.full_text).slice(0, 600);
+                pendingReply = stripTagsClient(evt.full_text).slice(0, 2000);
               }
               if (evt.llm_latency_ms > 0) {
                 appendLog(`  105B (${evt.llm_latency_ms}ms) opener=${evt.flash_opener || ""}`);
@@ -1017,7 +1017,7 @@
             } else if (evt.event === "turn_complete") {
               const isEmptyFallback = evt.telemetry?.degraded_reason === "llm_empty_fallback";
               if (!useDirect && pendingReply && !turnFailedOrCancelled && !isEmptyFallback) {
-                const userSlice = text.slice(0, 600);
+                const userSlice = text.slice(0, 2000);
                 const prevUser = chatHistory.length >= 2 ? chatHistory[chatHistory.length - 2] : null;
                 if (prevUser && prevUser.role === "user" && prevUser.content === userSlice) {
                   chatHistory[chatHistory.length - 1] = { role: "assistant", content: pendingReply };
