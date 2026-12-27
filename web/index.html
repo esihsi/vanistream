@@ -406,6 +406,14 @@
     let segIndex = null, segGain = 1, prevGain = 1, held = [], heldSec = 0;
     let masterBus = null;
     let segMeta = { emotion: null, model: null };
+    let turnStreaming = false;
+
+    function syncCancelBtn() {
+      const btn = $("cancelBtn");
+      if (!btn) return;
+      const htmlPlaying = [...document.querySelectorAll("#segments audio")].some((a) => !a.paused && !a.ended);
+      btn.disabled = !turnStreaming && playingSources.length === 0 && !htmlPlaying;
+    }
 
     function ensureMasterBus() {
       if (masterBus) return masterBus;
@@ -439,13 +447,19 @@
 
     function stopAllAudio() {
       playGen++;
-      playingSources.forEach((s) => { try { s.stop(); } catch (_) {} });
+      playingSources.forEach((s) => {
+        try { s.onended = null; s.stop(); s.disconnect(); } catch (_) {}
+      });
       playingSources = [];
+      document.querySelectorAll("#segments audio").forEach((a) => {
+        try { a.pause(); a.currentTime = 0; } catch (_) {}
+      });
       nextStart = 0;
       gapMs = 0;
       segIndex = null; segGain = 1; prevGain = 1; held = []; heldSec = 0;
       segMeta = { emotion: null, model: null };
       playChain = Promise.resolve();
+      syncCancelBtn();
     }
 
     // RMS of the audible samples only, so leading silence doesn't skew the gain.
@@ -500,6 +514,11 @@
       src.start(startAt);
       nextStart = startAt + buf.duration;
       playingSources.push(src);
+      src.onended = () => {
+        playingSources = playingSources.filter((x) => x !== src);
+        syncCancelBtn();
+      };
+      syncCancelBtn();
     }
 
     function flushHeld() {
@@ -816,6 +835,10 @@
       `;
       const copyReqBtn = el.querySelector(".seg-copy-req");
       if (copyReqBtn) copyReqBtn.addEventListener("click", () => copyText(reqId, copyReqBtn, "Copy req"));
+      const htmlAudio = el.querySelector("audio");
+      if (htmlAudio) {
+        ["play", "pause", "ended"].forEach((evName) => htmlAudio.addEventListener(evName, syncCancelBtn));
+      }
       box.appendChild(el);
     }
 
@@ -828,9 +851,11 @@
       if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       audioCtx.resume();
 
-      activeAbort = new AbortController();
+      const myAbort = new AbortController();
+      activeAbort = myAbort;
+      turnStreaming = true;
       $("runBtn").disabled = true;
-      $("cancelBtn").disabled = false;
+      syncCancelBtn();
       $("segments").innerHTML = "";
       $("runwayBadge").textContent = "running…";
       $("statusLine").textContent = "Connecting SSE stream…";
@@ -859,7 +884,7 @@
             sanitize_tags: $("sanitizeTags").checked,
             history: useDirect ? [] : chatHistory.slice(-MAX_HISTORY_MESSAGES),
           }),
-          signal: activeAbort.signal,
+          signal: myAbort.signal,
         });
         if (!res.ok) {
           const errBody = await res.text().catch(() => "");
@@ -871,12 +896,13 @@
 
         while (true) {
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done || myAbort.signal.aborted) break;
           buf += dec.decode(value, { stream: true });
           const parts = buf.split("\n\n");
           buf = parts.pop() || "";
 
           for (const part of parts) {
+            if (myAbort.signal.aborted) break;
             if (!part.startsWith("data: ")) continue;
             const evt = JSON.parse(part.slice(6));
             if (evt.event === "turn_started") {
@@ -1017,12 +1043,17 @@
                 $("runwayBadge").textContent = `dead air: ${Math.round(evt.telemetry.perceived_ttfa_ms)} ms`;
                 $("runwayBadge").className = "tag warn";
               }
-              playChain.then(() => { $("statusLine").textContent = $("statusLine").textContent.replace(/gaps=\d+/, `gaps=${Math.round(gapMs)}`); });
+              playChain.then(() => {
+                if (g === playGen) {
+                  $("statusLine").textContent = $("statusLine").textContent.replace(/gaps=\d+/, `gaps=${Math.round(gapMs)}`);
+                }
+              });
               refreshReport();
             }
           }
         }
       } catch (err) {
+        if (activeAbort && activeAbort !== myAbort) return;
         if (err.name === "AbortError") {
           $("statusLine").textContent = "Turn aborted locally + upstream cancellation sent.";
           appendLog("  ABORTED locally + upstream cancellation sent.");
@@ -1031,21 +1062,33 @@
           appendLog(`  REQUEST ERROR: ${err.message}`);
         }
       } finally {
-        $("runBtn").disabled = false;
-        $("cancelBtn").disabled = true;
-        activeTurnId = null;
-        activeAbort = null;
+        if (activeAbort === myAbort) {
+          turnStreaming = false;
+          activeTurnId = null;
+          activeAbort = null;
+          $("runBtn").disabled = false;
+          syncCancelBtn();
+        }
       }
     }
 
     $("runBtn").addEventListener("click", runTurn);
-    $("cancelBtn").addEventListener("click", async () => {
+    $("cancelBtn").addEventListener("click", () => {
+      const tid = activeTurnId;
+      const ctrl = activeAbort;
+      activeTurnId = null;
+      activeAbort = null;
+      turnStreaming = false;
+      if (ctrl) ctrl.abort();
       stopAllAudio();
-      appendLog(`BARGE-IN clicked (turn=${activeTurnId || "—"})`);
-      if (activeTurnId) {
-        await fetch(`/api/cancel/${activeTurnId}`, { method: "POST" }).catch(() => {});
+      $("runBtn").disabled = false;
+      $("statusLine").textContent = tid
+        ? "Turn aborted locally + upstream cancellation sent."
+        : "Playback stopped (barge-in).";
+      appendLog(`BARGE-IN clicked (turn=${tid || "playback"})`);
+      if (tid) {
+        fetch(`/api/cancel/${tid}`, { method: "POST" }).catch(() => {});
       }
-      if (activeAbort) activeAbort.abort();
     });
     $("faultBtn").addEventListener("click", async () => {
       const r = await fetch("/api/simulate/429", { method: "POST" });
