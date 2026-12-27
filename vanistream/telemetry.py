@@ -38,6 +38,7 @@ class TurnTelemetry:
     anomalies: list[str] = field(default_factory=list)
     tags_used: list[str] = field(default_factory=list)
     runway_margin_ms: float | None = None  # flash_opener_duration_ms - pro_ttfa_ms
+    user_id: str = "legacy"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -95,26 +96,33 @@ class TelemetryStore:
         with self.path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(event.to_dict(), ensure_ascii=False) + "\n")
 
-    def list_events(self, limit: int = 50) -> list[dict[str, Any]]:
+    def _filter_events(self, user_id: str | None = None) -> list[TurnTelemetry]:
+        if user_id is None:
+            return list(self._events)
+        return [e for e in self._events if e.user_id == user_id]
+
+    def list_events(self, limit: int = 50, *, user_id: str | None = None) -> list[dict[str, Any]]:
         clamped = max(1, min(limit, 200))
-        items = list(self._events)[-clamped:]
+        items = self._filter_events(user_id)[-clamped:]
         return [e.to_dict() for e in reversed(items)]
 
-    def summary(self) -> dict[str, Any]:
-        vani = [e for e in self._events if e.mode == "vanistream"]
-        raw = [e for e in self._events if e.mode == "raw_pro"]
-        pro_ttfas = [e.pro_ttfa_ms for e in self._events if e.pro_ttfa_ms is not None]
+    def summary(self, *, user_id: str | None = None) -> dict[str, Any]:
+        events = self._filter_events(user_id)
+        vani = [e for e in events if e.mode == "vanistream"]
+        raw = [e for e in events if e.mode == "raw_pro"]
+        pro_ttfas = [e.pro_ttfa_ms for e in events if e.pro_ttfa_ms is not None]
         perceived_vani = [e.perceived_ttfa_ms for e in vani]
         perceived_raw = [e.perceived_ttfa_ms for e in raw]
 
-        warning_count = sum(len(e.warnings) for e in self._events)
-        anomaly_count = sum(len(e.anomalies) for e in self._events)
-        degraded_count = sum(1 for e in self._events if e.degraded_reason)
-        cancelled_count = sum(1 for e in self._events if e.cancelled)
-        cache_hits = sum(1 for e in self._events if e.cache_hit_opener or e.cache_hit_pro)
+        warning_count = sum(len(e.warnings) for e in events)
+        anomaly_count = sum(len(e.anomalies) for e in events)
+        degraded_count = sum(1 for e in events if e.degraded_reason)
+        cancelled_count = sum(1 for e in events if e.cancelled)
+        cache_hits = sum(1 for e in events if e.cache_hit_opener or e.cache_hit_pro)
+        unique_users = len({e.user_id for e in events})
 
         return {
-            "total_turns": len(self._events),
+            "total_turns": len(events),
             "vanistream_turns": len(vani),
             "raw_pro_turns": len(raw),
             "vanistream_ttfa_p50_ms": _percentile(perceived_vani, 50),
@@ -128,18 +136,22 @@ class TelemetryStore:
             "cancelled_barge_ins": cancelled_count,
             "warnings_logged": warning_count,
             "anomalies_logged": anomaly_count,
+            "unique_users": unique_users,
         }
 
-    def export_feedback_markdown(self) -> str:
+    def export_feedback_markdown(self, *, user_id: str | None = None) -> str:
         """Format captured warnings, anomalies, and latency stats for Sarvam Beta Feedback."""
-        s = self.summary()
+        events = self._filter_events(user_id)
+        s = self.summary(user_id=user_id)
         flagged = [
-            e for e in self._events if e.warnings or e.anomalies or e.degraded_reason
+            e for e in events if e.warnings or e.anomalies or e.degraded_reason
         ]
+        scope_label = f"user={user_id}" if user_id is not None else "all users"
         lines = [
             "# Bulbul v4 Pro — VaniStream Beta Field Report",
             "",
             f"- Generated: `{time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}`",
+            f"- Scope: `{scope_label}`",
             f"- Total turns logged: **{s['total_turns']}** "
             f"(VaniStream: {s['vanistream_turns']}, Raw Pro: {s['raw_pro_turns']})",
             f"- VaniStream perceived TTFA p50 / p95: "
@@ -173,18 +185,25 @@ class TelemetryStore:
         lines.append("")
         return "\n".join(lines)
 
-    def export_bug_bundle(self, *, models: dict[str, str] | None = None) -> dict[str, Any]:
+    def export_bug_bundle(
+        self,
+        *,
+        models: dict[str, str] | None = None,
+        user_id: str | None = None,
+    ) -> dict[str, Any]:
         """Structured JSON diagnostic bundle for 1-click Sarvam beta bug reporting."""
+        events = self._filter_events(user_id)
         flagged = [
             e.to_dict()
-            for e in self._events
+            for e in events
             if e.warnings or e.anomalies or e.degraded_reason
         ]
         return {
             "schema": "vanistream.bug_report.v1",
             "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "scope": f"user={user_id}" if user_id is not None else "all",
             "models": models or {},
-            "summary": self.summary(),
+            "summary": self.summary(user_id=user_id),
             "flagged_count": len(flagged),
             "flagged_turns": flagged[-50:],
         }

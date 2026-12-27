@@ -28,7 +28,15 @@ from .config import Settings
 from .languages import SUPPORTED_LANGUAGES, list_languages_payload, normalize_language_code
 from .orchestrator import TurnRequest, VaniStreamOrchestrator
 from .sarvam_client import MockSarvamClient
-from .security import TURN_ID_RE, SlidingWindowRateLimiter, verify_bearer_token
+from .security import (
+    TURN_ID_RE,
+    USER_COOKIE_NAME,
+    USER_HEADER_NAME,
+    USER_ID_RESPONSE_HEADER,
+    SlidingWindowRateLimiter,
+    resolve_user_identity,
+    verify_bearer_token,
+)
 
 WEB_INDEX = Path(__file__).resolve().parent.parent / "web" / "index.html"
 logger = logging.getLogger("vanistream")
@@ -118,6 +126,9 @@ def _format_prometheus(orch: VaniStreamOrchestrator) -> str:
         "# HELP vanistream_barge_ins_total Cancelled turns via barge-in.",
         "# TYPE vanistream_barge_ins_total counter",
         f'vanistream_barge_ins_total {s["cancelled_barge_ins"]}',
+        "# HELP vanistream_unique_users Unique user identities observed.",
+        "# TYPE vanistream_unique_users gauge",
+        f'vanistream_unique_users {s.get("unique_users", 0)}',
     ]
     if s["vanistream_ttfa_p50_ms"] is not None:
         lines.extend([
@@ -133,6 +144,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     cfg = custom_settings or Settings.from_env()
     orch = VaniStreamOrchestrator(cfg)
     limiter = SlidingWindowRateLimiter(max_requests=cfg.rate_limit_rpm, window_sec=60.0)
+    ip_ceiling = max(cfg.rate_limit_rpm * 3, cfg.rate_limit_rpm) if cfg.rate_limit_rpm > 0 else 0
+    ip_limiter = SlidingWindowRateLimiter(max_requests=ip_ceiling, window_sec=60.0)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -161,6 +174,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     application.state.settings = cfg
     application.state.orchestrator = orch
     application.state.limiter = limiter
+    application.state.ip_limiter = ip_limiter
 
     if cfg.cors_origins:
         origins = [o.strip() for o in cfg.cors_origins.split(",") if o.strip()]
@@ -170,17 +184,47 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 allow_origins=origins,
                 allow_credentials=False,
                 allow_methods=["GET", "POST"],
-                allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+                allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-VaniStream-User"],
+                expose_headers=["X-Request-ID", USER_ID_RESPONSE_HEADER],
             )
 
     @application.middleware("http")
     async def security_and_trace_headers(request: Request, call_next):
         req_id = request.headers.get("x-request-id") or f"vs-{uuid.uuid4().hex[:12]}"
+        path = request.url.path
+        skip_cookie = path in ("/api/health", "/api/ready", "/metrics")
+        user_id: str | None = None
+        new_cookie: str | None = None
+        if not skip_cookie:
+            user_id, new_cookie = resolve_user_identity(
+                cookie_token=request.cookies.get(USER_COOKIE_NAME),
+                header_value=request.headers.get(USER_HEADER_NAME),
+            )
+            request.state.user_id = user_id
+        else:
+            request.state.user_id = "system"
         response = await call_next(request)
         response.headers["X-Request-ID"] = req_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
+        if user_id:
+            response.headers[USER_ID_RESPONSE_HEADER] = user_id
+        if new_cookie:
+            proto = request.url.scheme
+            if cfg.trust_proxy:
+                fwd_proto = request.headers.get("x-forwarded-proto", "")
+                if fwd_proto:
+                    proto = fwd_proto.split(",")[0].strip().lower()
+            response.set_cookie(
+                key=USER_COOKIE_NAME,
+                value=new_cookie,
+                max_age=30 * 24 * 3600,
+                httponly=True,
+                samesite="lax",
+                secure=(proto == "https"),
+                path="/",
+            )
         return response
 
     def require_auth(request: Request) -> None:
@@ -192,12 +236,21 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             )
 
     def check_rate_limit(request: Request) -> None:
-        allowed, retry_after = limiter.allow(_client_ip(request, trust_proxy=cfg.trust_proxy))
-        if not allowed:
+        uid = getattr(request.state, "user_id", "unknown")
+        allowed_user, retry_user = limiter.allow(f"u:{uid}")
+        if not allowed_user:
             raise HTTPException(
                 status_code=429,
-                detail="Rate limit exceeded. Slow down and retry.",
-                headers={"Retry-After": str(int(retry_after))},
+                detail="Per-user rate limit exceeded. Slow down and retry.",
+                headers={"Retry-After": str(int(retry_user))},
+            )
+        ip = _client_ip(request, trust_proxy=cfg.trust_proxy)
+        allowed_ip, retry_ip = ip_limiter.allow(f"ip:{ip}")
+        if not allowed_ip:
+            raise HTTPException(
+                status_code=429,
+                detail="Network rate limit exceeded. Slow down and retry.",
+                headers={"Retry-After": str(int(retry_ip))},
             )
 
     @application.get("/", include_in_schema=False)
@@ -255,11 +308,20 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     async def metrics() -> str:
         return _format_prometheus(orch)
 
+    @application.get("/api/me")
+    async def me(request: Request) -> dict[str, Any]:
+        uid = getattr(request.state, "user_id", "unknown")
+        return {
+            "user_id": uid,
+            "active_turns": orch.active_turns_for_user(uid),
+            "rate_limit_rpm": cfg.rate_limit_rpm,
+        }
+
     @application.post(
         "/api/synthesize/stream",
         dependencies=[Depends(require_auth), Depends(check_rate_limit)],
     )
-    async def synthesize_stream(payload: SynthesizePayload) -> StreamingResponse:
+    async def synthesize_stream(request: Request, payload: SynthesizePayload) -> StreamingResponse:
         if payload.turn_id and orch.is_turn_active(payload.turn_id):
             raise HTTPException(status_code=409, detail=f"Turn '{payload.turn_id}' is already active.")
         req = TurnRequest(
@@ -272,6 +334,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             pro_speaker=payload.pro_speaker,
             turn_id=payload.turn_id,
             history=payload.history,
+            user_id=getattr(request.state, "user_id", "legacy"),
         )
 
         async def event_gen():
@@ -288,11 +351,14 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         )
 
     @application.post("/api/cancel/{turn_id}", dependencies=[Depends(require_auth)])
-    async def cancel_turn(turn_id: str) -> dict[str, Any]:
+    async def cancel_turn(request: Request, turn_id: str) -> dict[str, Any]:
         if not TURN_ID_RE.match(turn_id):
             raise HTTPException(status_code=400, detail="Invalid turn_id format.")
-        cancelled = orch.cancel_turn(turn_id)
-        return {"turn_id": turn_id, "cancelled_tasks": cancelled}
+        uid = getattr(request.state, "user_id", "unknown")
+        cancelled = orch.cancel_turn(turn_id, owner_id=uid)
+        if cancelled < 0:
+            raise HTTPException(status_code=403, detail="Cannot cancel another user's turn.")
+        return {"turn_id": turn_id, "user_id": uid, "cancelled_tasks": cancelled}
 
     @application.post(
         "/api/transcribe",
@@ -337,14 +403,27 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             return {"armed": True, "message": "Next Pro call will return a simulated 429."}
         raise HTTPException(status_code=400, detail="Only available in mock/demo mode.")
 
+    def _resolve_scope(request: Request, scope: str) -> tuple[str, str | None]:
+        clean = (scope or "me").strip().lower()
+        if clean not in ("me", "all"):
+            raise HTTPException(status_code=400, detail="scope must be 'me' or 'all'.")
+        if clean == "all":
+            return "all", None
+        return "me", getattr(request.state, "user_id", "unknown")
+
     @application.get("/api/telemetry", dependencies=[Depends(require_auth)])
-    async def telemetry(limit: int = 30) -> dict[str, Any]:
+    async def telemetry(request: Request, limit: int = 30, scope: str = "me") -> dict[str, Any]:
         clamped = max(1, min(limit, 200))
+        uid = getattr(request.state, "user_id", "unknown")
+        resolved_scope, filter_uid = _resolve_scope(request, scope)
         return {
-            "summary": orch.telemetry.summary(),
+            "user_id": uid,
+            "scope": resolved_scope,
+            "user_active_turns": orch.active_turns_for_user(uid),
+            "summary": orch.telemetry.summary(user_id=filter_uid),
             "cache": orch.cache.stats(),
             "breaker": orch.breaker.snapshot().__dict__,
-            "events": orch.telemetry.list_events(limit=clamped),
+            "events": orch.telemetry.list_events(limit=clamped, user_id=filter_uid),
         }
 
     @application.get("/api/languages")
@@ -355,11 +434,13 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         }
 
     @application.get("/api/feedback.md", response_class=PlainTextResponse, dependencies=[Depends(require_auth)])
-    async def feedback_markdown() -> str:
-        return orch.telemetry.export_feedback_markdown()
+    async def feedback_markdown(request: Request, scope: str = "me") -> str:
+        _, filter_uid = _resolve_scope(request, scope)
+        return orch.telemetry.export_feedback_markdown(user_id=filter_uid)
 
     @application.get("/api/bug-report.json", dependencies=[Depends(require_auth)])
-    async def bug_report_json() -> dict[str, Any]:
+    async def bug_report_json(request: Request, scope: str = "me") -> dict[str, Any]:
+        _, filter_uid = _resolve_scope(request, scope)
         models = {
             "flash": cfg.flash_model,
             "pro": cfg.pro_model,
@@ -367,7 +448,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "prism": cfg.prism_model,
             "stt": cfg.stt_model,
         }
-        return orch.telemetry.export_bug_bundle(models=models)
+        return orch.telemetry.export_bug_bundle(models=models, user_id=filter_uid)
 
     return application
 

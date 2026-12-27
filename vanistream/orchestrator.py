@@ -70,6 +70,7 @@ class TurnRequest:
     pro_speaker: str | None = None
     turn_id: str | None = None
     history: list[dict[str, str]] = field(default_factory=list)
+    user_id: str = "legacy"
 
 
 def should_route_to_pro(
@@ -118,11 +119,25 @@ class VaniStreamOrchestrator:
         )
         self._pro_sem = asyncio.Semaphore(max(1, settings.max_parallel_pro))
         self._active_turns: dict[str, asyncio.Task[Any]] = {}
+        self._turn_owners: dict[str, str] = {}
         self._synth_locks: dict[str, tuple[asyncio.Lock, int]] = {}
 
     @property
     def active_turns(self) -> int:
         return sum(1 for t in self._active_turns.values() if not t.done())
+
+    def active_turns_for_user(self, user_id: str) -> int:
+        return sum(
+            1
+            for tid, task in self._active_turns.items()
+            if not task.done() and self._turn_owners.get(tid) == user_id
+        )
+
+    def get_turn_owner(self, turn_id: str) -> str | None:
+        task = self._active_turns.get(turn_id)
+        if task is None or task.done():
+            return None
+        return self._turn_owners.get(turn_id)
 
     async def warmup(self) -> float | None:
         """Warm upstream TLS + Sarvam Prism worker without failing startup on transient errors."""
@@ -145,11 +160,13 @@ class VaniStreamOrchestrator:
         task = self._active_turns.get(turn_id)
         return task is not None and not task.done()
 
-    def cancel_turn(self, turn_id: str) -> int:
-        """Barge-in: cancel the whole turn, at any stage (routing, LLM or synthesis)."""
+    def cancel_turn(self, turn_id: str, *, owner_id: str | None = None) -> int:
+        """Barge-in: cancel the whole turn, scoped to its owner when owner_id is provided."""
         task = self._active_turns.get(turn_id)
         if task is None or task.done():
             return 0
+        if owner_id is not None and self._turn_owners.get(turn_id) != owner_id:
+            return -1
         task.cancel()
         return 1
 
@@ -265,6 +282,7 @@ class VaniStreamOrchestrator:
         task = asyncio.create_task(self._run_turn(req, turn_id, queue.put_nowait))
         task.add_done_callback(lambda _: queue.put_nowait(None))
         self._active_turns[turn_id] = task
+        self._turn_owners[turn_id] = req.user_id
         try:
             while (event := await queue.get()) is not None:
                 yield event
@@ -275,6 +293,7 @@ class VaniStreamOrchestrator:
             task.cancel()
             if self._active_turns.get(turn_id) is task:
                 del self._active_turns[turn_id]
+                self._turn_owners.pop(turn_id, None)
 
     async def _run_turn(
         self, req: TurnRequest, turn_id: str, emit: Callable[[dict[str, Any]], None]
@@ -294,12 +313,12 @@ class VaniStreamOrchestrator:
             prism_pro_probability=0.0, prism_emotion="neutral", prism_latency_ms=0.0,
             llm_latency_ms=0.0, flash_ttfa_ms=None, pro_ttfa_ms=None, perceived_ttfa_ms=0.0,
             total_turn_ms=0.0, cache_hit_opener=False, cache_hit_pro=False,
-            pro_transport="skipped",
+            pro_transport="skipped", user_id=req.user_id,
         )
         tasks: list[asyncio.Task[Any]] = []
         probe_claimed = False
         probe_settled = False
-        emit({"event": "turn_started", "turn_id": turn_id, "mode": req.mode,
+        emit({"event": "turn_started", "turn_id": turn_id, "user_id": req.user_id, "mode": req.mode,
               "live_api": cfg.is_live, "breaker": self.breaker.snapshot().state})
         try:
             try:

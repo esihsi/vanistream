@@ -2,12 +2,51 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import secrets
 import time
 from collections import deque
 
 TURN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+USER_ID_HEADER_RE = re.compile(r"^[A-Za-z0-9_-]{3,48}$")
+USER_COOKIE_NAME = "vs_uid"
+USER_HEADER_NAME = "x-vanistream-user"
+USER_ID_RESPONSE_HEADER = "X-VaniStream-User-ID"
+
+
+def derive_cookie_user_id(cookie_token: str) -> str:
+    """Derive a stable, non-secret public user_id from an opaque HttpOnly cookie token."""
+    digest = hashlib.sha256(cookie_token.encode("utf-8")).hexdigest()[:12]
+    return f"u_{digest}"
+
+
+def mint_session_cookie() -> tuple[str, str]:
+    """Return (opaque_cookie_token, public_user_id) for a new browser session."""
+    token = secrets.token_urlsafe(24)
+    return token, derive_cookie_user_id(token)
+
+
+def resolve_user_identity(
+    *,
+    cookie_token: str | None,
+    header_value: str | None,
+) -> tuple[str, str | None]:
+    """Resolve (user_id, new_cookie_token_to_set).
+
+    - Explicit valid `X-VaniStream-User` header maps to `h_<id>` (separate namespace so
+      callers can never impersonate or cancel a cookie-authenticated `u_*` browser user).
+    - Existing valid `vs_uid` cookie maps to `u_<sha256[:12]>` (opaque token never exposed).
+    - Missing/invalid identity mints a fresh HttpOnly cookie token.
+    """
+    raw_header = (header_value or "").strip()
+    if raw_header and USER_ID_HEADER_RE.match(raw_header):
+        return f"h_{raw_header}", None
+    raw_cookie = (cookie_token or "").strip()
+    if len(raw_cookie) >= 16 and re.match(r"^[A-Za-z0-9_-]+$", raw_cookie):
+        return derive_cookie_user_id(raw_cookie), None
+    token, user_id = mint_session_cookie()
+    return user_id, token
 
 
 def verify_bearer_token(expected_token: str | None, authorization_header: str | None) -> bool:

@@ -252,6 +252,7 @@
           <h2>
             <span>1 · Turn Composer</span>
             <span style="display:flex;align-items:center;gap:6px;">
+              <span id="userBadge" class="tag" title="Your isolated session ID for telemetry, rate limits, and cancel ownership">user: —</span>
               <span id="memoryBadge" class="tag">memory: 0/6</span>
               <button type="button" id="newChatBtn" class="btn btn-sm">New Chat</button>
             </span>
@@ -907,9 +908,10 @@
             const evt = JSON.parse(part.slice(6));
             if (evt.event === "turn_started") {
               activeTurnId = evt.turn_id;
+              if (evt.user_id) $("userBadge").textContent = `user: ${evt.user_id}`;
               $("statusLine").textContent = `Turn ${evt.turn_id} started (${evt.mode})…`;
               appendLog(`----------------------------------------------------------------`);
-              appendLog(`TURN ${evt.turn_id} START | mode=${evt.mode} live=${evt.live_api} breaker=${evt.breaker} hist=${useDirect ? 0 : chatHistory.length}`);
+              appendLog(`TURN ${evt.turn_id} START | user=${evt.user_id || "—"} mode=${evt.mode} live=${evt.live_api} breaker=${evt.breaker} hist=${useDirect ? 0 : chatHistory.length}`);
               appendLog(`  INPUT: ${text}`);
             } else if (evt.event === "prism_decision") {
               renderPrism(evt);
@@ -1178,6 +1180,7 @@
       await loadLanguages();
       await refreshHealth();
       const t = await (await fetch("/api/telemetry")).json();
+      if (t.user_id) $("userBadge").textContent = `user: ${t.user_id}`;
       updateKPIs(t.summary, t.cache, t.breaker);
       await refreshReport();
     })();
