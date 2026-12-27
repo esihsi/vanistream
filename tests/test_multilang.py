@@ -174,6 +174,18 @@ async def test_english_translation_override_prompt():
         )
         sys_msg_bn = captured[-1]["messages"][0]["content"]
         assert "ONLY Bengali script" in sys_msg_bn
+
+        # Multi-language request (English + Hindi + Bengali) must NOT lock to Latin script ONLY
+        await client.compose_two_beat_reply(
+            user_text="आपको उसको English, हिंदी और बंगाली में explain करना है। Ferry me across the water.",
+            emotion="neutral",
+            language_code="hi-IN",
+            use_pro_tags=False,
+        )
+        sys_msg_multi = captured[-1]["messages"][0]["content"]
+        assert "MULTIPLE languages" in sys_msg_multi
+        assert "Bengali" in sys_msg_multi and "Hindi" in sys_msg_multi and "English" in sys_msg_multi
+        assert "Latin script ONLY" not in sys_msg_multi
     finally:
         await client.aclose()
 

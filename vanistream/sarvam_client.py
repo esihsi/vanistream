@@ -343,7 +343,35 @@ class SarvamClient:
         except ValueError:
             canon_lang = language_code
             spec = None
-        explicit_en = bool(
+        requested_langs = {
+            lang_name
+            for lang_name, pat in (
+                ("English", r"\benglish\b|अंग्रेजी|अंग्रेज़ी|ইংরেজি"),
+                ("Hindi", r"\bhindi\b|हिंदी|हिन्दी|হিন্দি"),
+                ("Bengali", r"\bbengali\b|\bbangla\b|बंगाली|बंगला|বাংলা"),
+                ("Marathi", r"\bmarathi\b|मराठी"),
+                ("Gujarati", r"\bgujarati\b|गुजराती|ગુજરાતી"),
+                ("Punjabi", r"\bpunjabi\b|पंजाबी|ਪੰਜਾਬੀ"),
+                ("Tamil", r"\btamil\b|तमिल|தமிழ்"),
+                ("Telugu", r"\btelugu\b|तेलुगु|తెలుగు"),
+                ("Kannada", r"\bkannada\b|कन्नड़|ಕನ್ನಡ"),
+                ("Malayalam", r"\bmalayalam\b|मलयालम|മലയാളം"),
+                ("Odia", r"\bodia\b|\boriya\b|ओड़िया|उड़िया|ଓଡ଼ିଆ"),
+                ("Urdu", r"\burdu\b|उर्दू|اردو"),
+                ("Bhojpuri", r"\bbhojpuri\b|भोजपुरी"),
+            )
+            if re.search(pat, user_text or "", re.IGNORECASE)
+        }
+        has_translate_intent = bool(
+            re.search(
+                r"\b(?:translate|transfer|convert|explain|meaning|speak|reply|answer|write)\b"
+                r"|अनुवाद|मतलब|अर्थ|समझ|बता|बोल|অনুবাদ|অর্থ",
+                user_text or "",
+                re.IGNORECASE,
+            )
+        )
+        multi_lang_translate = has_translate_intent and len(requested_langs) >= 2
+        explicit_en = (not multi_lang_translate) and bool(
             re.search(
                 r"(?:\b(?:translate|transfer|convert|explain|speak|reply|answer|write)\b.{0,24}\benglish\b"
                 r"|\benglish\b.{0,20}(?:translate|transfer|convert|explain|बोल|बता|समझ|अनुवाद|कर))",
@@ -353,6 +381,21 @@ class SarvamClient:
         )
         if system_prompt_override:
             system_prompt = system_prompt_override
+        elif multi_lang_translate:
+            target_list = ", ".join(sorted(requested_langs))
+            en_tone = resolve_assistant_tone(emo_key)
+            system_prompt = (
+                "You are Vani (VaniStream), a calm, helpful multilingual voice assistant. "
+                f"The user asked you to translate/explain in MULTIPLE languages: {target_list}. "
+                "CRITICAL: You MUST write EACH requested language's translation/explanation ACTUALLY IN THAT LANGUAGE AND ITS NATIVE SCRIPT "
+                "(e.g., English in Latin script, Hindi in Devanagari, Bengali in Bengali script) — "
+                "NEVER merely describe what it means in Hindi or Bengali while writing in English! "
+                "Keep each language clean (no mixing characters from two scripts inside the same word). "
+                "Keep the answer concise and spoken-friendly: give one short crisp line per requested language. "
+                "Return STRICT non-empty JSON with two string keys: 'opener' and 'beat2'. "
+                "'opener' must be a short sentence (6-14 words, no tags) acknowledging the multi-language request. "
+                f"Put the actual translations/explanations in 'beat2' (under 420 chars). Target tone: {en_tone}."
+            )
         elif explicit_en:
             # Zero Devanagari/Indic tokens in system prompt so sarvam-105b-conversations
             # is not primed back into Hindi when translating mixed Indic input (Finding 29).

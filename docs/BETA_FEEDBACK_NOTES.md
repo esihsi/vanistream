@@ -480,6 +480,10 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   5. Falsely claimed: ***"मैंने इन्हें सीधे अंग्रेजी में लिख दिया है।"*** (*"I have written these directly in English."*)
 - **Root cause & fix:** Even with an English override line, the system prompt still contained ~15 Devanagari priming tokens (`'बता रही हूँ'`, `'वाणी जी'`, `'बुलबुल'`, `'जी बिल्कुल'`, `'सुनिए'`, `'विस्तार से बताती हूँ'`, `'कल'`), which combined with Devanagari user text kept `105B` locked in Hindi. Updated `vanistream/sarvam_client.py` to swap to a **zero-Devanagari pure-English system prompt** when `explicit_en` triggers (also matching ASR synonyms `'transfer'`/`'convert'`).
 - **Systems / TTS scorecard (clean):** **7 segments · `17.36s` audio in `1803 ms` (`9.6×` real-time)**, **`gaps=0ms`**, **`0 / 7` hard clips**, **`0 / 7` limited** (peaks `-6.7` to `-1.4 dB`), `warn=[]` on all 7. `perceived_ttfa=960ms` (`Prism 280.3ms + 105B 463.9ms + Flash 208ms`).
+- **Live fix verification (`2026-12-27 10:41–10:44 UTC`, `a9c942e` pulled):**
+  - `99c0beb6e2` (`520 ms` TTFA, `gaps=0ms`): translated Hindi `"तुम्हारा नाम क्या है?"` → `"What is your name?"` cleanly in English!
+  - `1939051133` (`642 ms` TTFA, `gaps=0ms`): translated **both Hindi and Bengali-in-Devanagari** (`"तोमा नाम की"`) → `"What is your name?"` cleanly in English (`cache` hit `"in English."` in `1 ms`).
+  - **Follow-up VaniStream fix caught on `17c56732de` (`51.92s` audio in `1792 ms` = `29×` real-time, `0` hard clips):** Asking for `"English, हिंदी और बंगाली"` triggered the pure-English-only lock too greedily, so `105B` explained Hindi & Bengali *in English*. Added `multi_lang_translate` branch in `vanistream/sarvam_client.py` requiring each requested language in its own native script.
 
 
 
