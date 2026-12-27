@@ -227,6 +227,43 @@
     .mt16 { margin-top: 16px; }
     .muted { color: var(--muted); font-size: 12.5px; }
     .status-line { font-family: var(--mono); font-size: 12px; color: var(--muted); margin-top: 10px; min-height: 18px; }
+    .chat-history {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 260px;
+      overflow-y: auto;
+      padding: 2px;
+    }
+    .chat-msg {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 11px;
+      font-size: 13px;
+      line-height: 1.45;
+      background: var(--panel-2);
+    }
+    .chat-msg.user {
+      background: #f8fafc;
+      border-color: #cbd5e1;
+      margin-left: 24px;
+    }
+    .chat-msg.assistant {
+      background: #ecfeff;
+      border-color: #cffafe;
+      margin-right: 24px;
+    }
+    .chat-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 3px;
+    }
+    .chat-role { font-weight: 700; color: var(--text); }
+    .chat-body { white-space: pre-wrap; word-break: break-word; }
   </style>
 </head>
 <body>
@@ -287,6 +324,19 @@
             </label>
           </div>
           <div id="statusLine" class="status-line">Ready.</div>
+        </div>
+
+        <div class="card mt16">
+          <h2>
+            <span>Conversation History</span>
+            <span style="display:flex;align-items:center;gap:6px;">
+              <span id="chatCountBadge" class="tag">0 turns</span>
+              <button type="button" id="clearChatBtn" class="btn btn-sm">Clear</button>
+            </span>
+          </h2>
+          <div id="chatHistoryBox" class="chat-history">
+            <div class="muted">Your conversation turns will appear here and persist in this browser across refreshes.</div>
+          </div>
         </div>
 
         <div class="card mt16">
@@ -613,18 +663,135 @@
     });
 
     const MAX_HISTORY_MESSAGES = 100; // up to 50 full user/assistant turns
+    const CHAT_STORAGE_PREFIX = "vanistream_chat_";
+    let activeUserId = null;
     let chatHistory = [];
     const stripTagsClient = (s) => String(s || "").replace(/<\/?[a-zA-Z_]+>|\[[A-Z_]+\]/g, " ").replace(/\s+/g, " ").trim();
+
+    function getChatStorageKey(uid) {
+      return `${CHAT_STORAGE_PREFIX}${uid || activeUserId || "default"}`;
+    }
+
+    function sanitizeChatEntries(list) {
+      if (!Array.isArray(list)) return [];
+      const out = [];
+      for (const item of list.slice(-MAX_HISTORY_MESSAGES)) {
+        if (!item || typeof item !== "object") continue;
+        const role = item.role === "assistant" ? "assistant" : (item.role === "user" ? "user" : "");
+        const content = String(item.content || "").trim().slice(0, 2000);
+        if (!role || !content) continue;
+        const entry = { role, content };
+        if (item.lang) entry.lang = String(item.lang).slice(0, 16);
+        if (typeof item.ts === "number" && Number.isFinite(item.ts)) entry.ts = item.ts;
+        out.push(entry);
+      }
+      return out;
+    }
+
+    function readChatFromStorage(key) {
+      try {
+        const raw = localStorage.getItem(key);
+        return raw ? sanitizeChatEntries(JSON.parse(raw)) : [];
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function saveChatHistory() {
+      try {
+        localStorage.setItem(getChatStorageKey(), JSON.stringify(chatHistory.slice(-MAX_HISTORY_MESSAGES)));
+      } catch (_) {}
+    }
+
+    function buildHistoryPayload() {
+      return chatHistory
+        .slice(-MAX_HISTORY_MESSAGES)
+        .map(({ role, content }) => ({ role, content }));
+    }
+
+    function formatChatTime(ts) {
+      if (!ts) return "";
+      try {
+        return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      } catch (_) {
+        return "";
+      }
+    }
+
+    function renderChatHistory() {
+      const box = $("chatHistoryBox");
+      if (!box) return;
+      if (!chatHistory.length) {
+        box.innerHTML = `<div class="muted">Your conversation turns will appear here and persist in this browser across refreshes.</div>`;
+        return;
+      }
+      box.innerHTML = chatHistory.map((m) => {
+        const isUser = m.role === "user";
+        const langTag = m.lang ? `<span class="tag">${esc(m.lang)}</span>` : "";
+        const timeStr = m.ts ? `<span>${esc(formatChatTime(m.ts))}</span>` : "";
+        return `<div class="chat-msg ${isUser ? "user" : "assistant"}">
+          <div class="chat-meta">
+            <span class="chat-role">${isUser ? "You" : "Vani"}</span>
+            ${langTag}
+            ${timeStr}
+          </div>
+          <div class="chat-body">${esc(m.content)}</div>
+        </div>`;
+      }).join("");
+      box.scrollTop = box.scrollHeight;
+    }
+
     function updateMemoryBadge() {
       const turns = Math.floor(chatHistory.length / 2);
-      $("memoryBadge").textContent = `memory: ${turns} turn${turns === 1 ? "" : "s"}`;
+      const label = `${turns} turn${turns === 1 ? "" : "s"}`;
+      $("memoryBadge").textContent = `memory: ${label}`;
+      if ($("chatCountBadge")) $("chatCountBadge").textContent = label;
     }
-    $("newChatBtn").addEventListener("click", () => {
-      chatHistory = [];
+
+    function setActiveUserId(uid) {
+      if (!uid) return;
+      const changed = uid !== activeUserId;
+      activeUserId = uid;
+      $("userBadge").textContent = `user: ${uid}`;
+      if (!changed) return;
+      const userKey = getChatStorageKey(uid);
+      const defaultKey = getChatStorageKey("default");
+      const savedForUser = readChatFromStorage(userKey);
+      if (savedForUser.length) {
+        chatHistory = savedForUser;
+      } else {
+        const fallback = readChatFromStorage(defaultKey);
+        if (fallback.length) {
+          chatHistory = fallback;
+          saveChatHistory();
+          try { localStorage.removeItem(defaultKey); } catch (_) {}
+        } else if (chatHistory.length) {
+          saveChatHistory();
+        }
+      }
       updateMemoryBadge();
+      renderChatHistory();
+    }
+
+    function resetChatHistory() {
+      chatHistory = [];
+      try {
+        localStorage.removeItem(getChatStorageKey());
+        localStorage.removeItem(getChatStorageKey("default"));
+      } catch (_) {}
+      updateMemoryBadge();
+      renderChatHistory();
       $("statusLine").textContent = "New chat started (conversation memory cleared).";
       appendLog("CHAT RESET: conversation memory cleared.");
-    });
+    }
+
+    // Restore any locally saved conversation immediately before network checks finish.
+    chatHistory = readChatFromStorage(getChatStorageKey("default"));
+    updateMemoryBadge();
+    renderChatHistory();
+
+    $("newChatBtn").addEventListener("click", resetChatHistory);
+    if ($("clearChatBtn")) $("clearChatBtn").addEventListener("click", resetChatHistory);
 
     let languageCatalog = [];
     let selectedLang = "hi-IN";
@@ -682,16 +849,12 @@
       const prevLang = selectedLang;
       selectedLang = e.target.value;
       const spec = getActiveLangSpec();
-      if (prevLang !== selectedLang && chatHistory.length) {
-        chatHistory = [];
-        updateMemoryBadge();
-      }
       if (spec) {
         $("promptInput").value = spec.sample_story;
         $("directScript").checked = false;
         appendLog(
-          prevLang !== selectedLang
-            ? `LANGUAGE SWITCH → ${spec.code} (${spec.name}) · memory reset to prevent script bleed`
+          prevLang !== selectedLang && chatHistory.length
+            ? `LANGUAGE SWITCH → ${spec.code} (${spec.name}) · keeping ${Math.floor(chatHistory.length / 2)} turn(s) of chat history`
             : `LANGUAGE SWITCH → ${spec.code} (${spec.name})`
         );
       }
@@ -864,6 +1027,7 @@
       const wfBars = [];
       const firstChunkLogged = new Set();
       const useDirect = $("directScript").checked;
+      const turnLang = selectedLang;
       let pendingReply = "";
       let turnFailedOrCancelled = false;
       let cursor = 0;
@@ -883,7 +1047,7 @@
             language_code: selectedLang,
             direct_script: useDirect,
             sanitize_tags: $("sanitizeTags").checked,
-            history: useDirect ? [] : chatHistory.slice(-MAX_HISTORY_MESSAGES),
+            history: useDirect ? [] : buildHistoryPayload(),
           }),
           signal: myAbort.signal,
         });
@@ -908,7 +1072,7 @@
             const evt = JSON.parse(part.slice(6));
             if (evt.event === "turn_started") {
               activeTurnId = evt.turn_id;
-              if (evt.user_id) $("userBadge").textContent = `user: ${evt.user_id}`;
+              if (evt.user_id) setActiveUserId(evt.user_id);
               $("statusLine").textContent = `Turn ${evt.turn_id} started (${evt.mode})…`;
               appendLog(`----------------------------------------------------------------`);
               appendLog(`TURN ${evt.turn_id} START | user=${evt.user_id || "—"} mode=${evt.mode} live=${evt.live_api} breaker=${evt.breaker} hist=${useDirect ? 0 : chatHistory.length}`);
@@ -924,8 +1088,9 @@
               cursor += evt.latency_ms || 45;
               renderWaterfall(wfBars, cursor + 300);
             } else if (evt.event === "script_compiled") {
-              if (!useDirect && evt.full_text) {
-                pendingReply = stripTagsClient(evt.full_text).slice(0, 2000);
+              if (!useDirect) {
+                const rawReply = evt.full_text || [evt.flash_opener, ...(evt.pro_beats || [])].filter(Boolean).join(" ");
+                if (rawReply) pendingReply = stripTagsClient(rawReply).slice(0, 2000);
               }
               if (evt.llm_latency_ms > 0) {
                 appendLog(`  105B (${evt.llm_latency_ms}ms) opener=${evt.flash_opener || ""}`);
@@ -1018,18 +1183,21 @@
               const isEmptyFallback = evt.telemetry?.degraded_reason === "llm_empty_fallback";
               if (!useDirect && pendingReply && !turnFailedOrCancelled && !isEmptyFallback) {
                 const userSlice = text.slice(0, 2000);
+                const nowTs = Date.now();
                 const prevUser = chatHistory.length >= 2 ? chatHistory[chatHistory.length - 2] : null;
                 if (prevUser && prevUser.role === "user" && prevUser.content === userSlice) {
-                  chatHistory[chatHistory.length - 1] = { role: "assistant", content: pendingReply };
+                  chatHistory[chatHistory.length - 1] = { role: "assistant", content: pendingReply, lang: turnLang, ts: nowTs };
                   appendLog(`  NOTE [memory]: duplicate prompt deduplicated in chatHistory (hist=${chatHistory.length})`);
                 } else {
-                  chatHistory.push({ role: "user", content: userSlice });
-                  chatHistory.push({ role: "assistant", content: pendingReply });
+                  chatHistory.push({ role: "user", content: userSlice, lang: turnLang, ts: nowTs });
+                  chatHistory.push({ role: "assistant", content: pendingReply, lang: turnLang, ts: nowTs });
                   if (chatHistory.length > MAX_HISTORY_MESSAGES) {
                     chatHistory = chatHistory.slice(-MAX_HISTORY_MESSAGES);
                   }
                 }
+                saveChatHistory();
                 updateMemoryBadge();
+                renderChatHistory();
               }
               const g = playGen;
               playChain = playChain.then(() => { if (g === playGen) flushHeld(); });
@@ -1180,7 +1348,7 @@
       await loadLanguages();
       await refreshHealth();
       const t = await (await fetch("/api/telemetry")).json();
-      if (t.user_id) $("userBadge").textContent = `user: ${t.user_id}`;
+      if (t.user_id) setActiveUserId(t.user_id);
       updateKPIs(t.summary, t.cache, t.breaker);
       await refreshReport();
     })();

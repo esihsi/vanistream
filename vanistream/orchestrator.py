@@ -627,4 +627,4 @@ class VaniStreamOrchestrator:
         self.telemetry.record(rec)
         emit({"event": "turn_complete", "turn_id": turn_id, "telemetry": rec.to_dict(),
               "cache": self.cache.stats(), "breaker": self.breaker.snapshot().__dict__,
-              "summary": self.telemetry.summary()})
+              "summary": self.telemetry.summary(user_id=req.user_id)})

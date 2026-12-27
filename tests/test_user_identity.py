@@ -133,10 +133,17 @@ def test_telemetry_and_reports_scoped_per_user_and_scope_all(tmp_path):
         "/api/synthesize/stream",
         json={"text": "alice prompt", "mode": "flash_only", "direct_script": True},
     )
-    bob.post(
+    bob_resp = bob.post(
         "/api/synthesize/stream",
         json={"text": "bob prompt", "mode": "flash_only", "direct_script": True},
     )
+    bob_events = [
+        json.loads(line[6:])
+        for line in bob_resp.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    bob_done = next(e for e in bob_events if e["event"] == "turn_complete")
+    assert bob_done["summary"]["total_turns"] == 1
 
     t_alice = alice.get("/api/telemetry").json()
     t_bob = bob.get("/api/telemetry").json()
