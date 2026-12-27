@@ -130,6 +130,7 @@ def test_localized_empty_fallbacks_and_script_mix_detector():
 
 async def test_english_translation_override_prompt():
     import json
+    import re
     import httpx
     from vanistream.sarvam_client import SarvamClient
 
@@ -149,15 +150,21 @@ async def test_english_translation_override_prompt():
         transport=httpx.MockTransport(handler),
     )
     try:
-        await client.compose_two_beat_reply(
-            user_text="आपको English में translate करना होगा। तुम कैसे हो?",
-            emotion="neutral",
-            language_code="bn-IN",
-            use_pro_tags=False,
-        )
-        sys_msg_en = captured[-1]["messages"][0]["content"]
-        assert "URGENT TURN OVERRIDE" in sys_msg_en
-        assert "ENGLISH" in sys_msg_en
+        # Must use zero-Devanagari pure-English prompt on translate AND ASR synonym 'transfer'
+        for prompt in (
+            "आपको English में translate करना होगा। तुम कैसे हो?",
+            "इन पूरे sentence को आप English में transfer कीजिए।",
+            "Explain कीजिए English में।",
+        ):
+            await client.compose_two_beat_reply(
+                user_text=prompt,
+                emotion="neutral",
+                language_code="hi-IN",
+                use_pro_tags=False,
+            )
+            sys_msg_en = captured[-1]["messages"][0]["content"]
+            assert "strictly in English" in sys_msg_en
+            assert not re.search(r"[\u0900-\u097F]", sys_msg_en), f"Devanagari leaked into English override: {sys_msg_en}"
 
         await client.compose_two_beat_reply(
             user_text="आज मौसम अच्छा है।",
@@ -166,7 +173,6 @@ async def test_english_translation_override_prompt():
             use_pro_tags=False,
         )
         sys_msg_bn = captured[-1]["messages"][0]["content"]
-        assert "URGENT TURN OVERRIDE" not in sys_msg_bn
         assert "ONLY Bengali script" in sys_msg_bn
     finally:
         await client.aclose()

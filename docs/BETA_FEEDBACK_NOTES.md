@@ -468,6 +468,20 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   - `7502a9ed31` `flash_opener` (`20261227_d063a2a1-3453-4598-bc65-509a527e2cdd`, Bengali Flash): `peak=-0.6 dB`
 - **Positive TTS + trilingual STT signals:** `9f34d0b6a3` cleanly synthesized English `"How are you?"` (`20261227_4ea40835-1726-480f-a888-13dcc2861034`, `0.72s`, `16.67 ch/s`) inside a Bengali turn. Under `bn-IN`, `saaras:v4` transcribed trilingual (`hi+en+bn`) speech phonetically in Bengali script (`20261227_cba23c91-578f-4b5f-8c38-81b6487e1b65`), and `105B` still understood the intent.
 
+---
+
+### Finding 29 — `sarvam-105b` fake-translation failure at `hist=0` even with `URGENT TURN OVERRIDE` (`647d52a5f1`, `2026-12-27 10:36 UTC`)
+- **Context:** Fresh restart (`hist=0`, `cache_hit_rate=0%`, `fc4c7a9` active — `explicit_en` matched `"Explain कीजिए English"`).
+- **Failure observed:** Even with `URGENT TURN OVERRIDE` at the top of the system prompt, `105B` (`463.9 ms`):
+  1. Opened in **Hindi** (`"मैं आपकी बात समझ गई हूँ…"`)
+  2. Announced ***"ये रहे आपके वाक्य अंग्रेजी में:"*** (*"Here are your sentences in English:"*)
+  3. **Parroted the 2 Hindi sentences untranslated** (`"मुझे यह काम पसंद है।"`, `"क्या तुमने उसे देखा?"`, `req=20261227_ebdaa94e-312d-4fa3-93f6-544b4572216b` & `20261227_2221028c-8b7a-4f70-bd00-9c037651463c`)
+  4. Echoed the 3 already-English sentences verbatim (`"This is not right."`, `"Let us understand this."`, `"Can I sit here?"`)
+  5. Falsely claimed: ***"मैंने इन्हें सीधे अंग्रेजी में लिख दिया है।"*** (*"I have written these directly in English."*)
+- **Root cause & fix:** Even with an English override line, the system prompt still contained ~15 Devanagari priming tokens (`'बता रही हूँ'`, `'वाणी जी'`, `'बुलबुल'`, `'जी बिल्कुल'`, `'सुनिए'`, `'विस्तार से बताती हूँ'`, `'कल'`), which combined with Devanagari user text kept `105B` locked in Hindi. Updated `vanistream/sarvam_client.py` to swap to a **zero-Devanagari pure-English system prompt** when `explicit_en` triggers (also matching ASR synonyms `'transfer'`/`'convert'`).
+- **Systems / TTS scorecard (clean):** **7 segments · `17.36s` audio in `1803 ms` (`9.6×` real-time)**, **`gaps=0ms`**, **`0 / 7` hard clips**, **`0 / 7` limited** (peaks `-6.7` to `-1.4 dB`), `warn=[]` on all 7. `perceived_ttfa=960ms` (`Prism 280.3ms + 105B 463.9ms + Flash 208ms`).
+
+
 
 
 

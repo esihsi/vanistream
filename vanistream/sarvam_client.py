@@ -345,52 +345,72 @@ class SarvamClient:
             spec = None
         explicit_en = bool(
             re.search(
-                r"(?:\b(?:translate|explain|speak|reply|answer|write)\b.{0,24}\benglish\b"
-                r"|\benglish\b.{0,20}(?:translate|explain|बोल|बता|समझ|अनुवाद|कर))",
+                r"(?:\b(?:translate|transfer|convert|explain|speak|reply|answer|write)\b.{0,24}\benglish\b"
+                r"|\benglish\b.{0,20}(?:translate|transfer|convert|explain|बोल|बता|समझ|अनुवाद|कर))",
                 user_text or "",
                 re.IGNORECASE,
             )
         )
-        translation_override = (
-            "URGENT TURN OVERRIDE: The user explicitly requested ENGLISH output on this turn. "
-            "Both 'opener' and 'beat2' MUST be written strictly in English (Latin script) — "
-            "ignore the language/script of earlier history turns, and NEVER merely promise in another language to translate. "
-            if explicit_en
-            else (
-                "If the user explicitly asks to translate, explain, or reply in a specific language or dialect "
-                "(e.g. 'translate to English', 'English में बोलिए'), that request takes ABSOLUTE PRIORITY over both "
-                "language_code and prior history turns — write both 'opener' and 'beat2' directly in that requested "
-                "language and script, never just promising to translate in another language. "
+        if system_prompt_override:
+            system_prompt = system_prompt_override
+        elif explicit_en:
+            # Zero Devanagari/Indic tokens in system prompt so sarvam-105b-conversations
+            # is not primed back into Hindi when translating mixed Indic input (Finding 29).
+            en_tone = resolve_assistant_tone(emo_key)
+            en_tag_rule = (
+                "Keep 'beat2' strictly in plain English (Latin script only) with clear translations and a brief explanation. "
+                "Do not include any non-English script, and do not copy untranslated Hindi/Bengali sentences verbatim."
+                if not use_pro_tags
+                else (
+                    "Keep 'beat2' strictly in English (Latin script only) with clear translations and a brief explanation; "
+                    "optional subtle tags (<happy>, <sad>, <whisper>, [LAUGH], [SIGH]) are allowed around full English sentences. "
+                    "Do not include any non-English script, and do not copy untranslated Hindi/Bengali sentences verbatim."
+                )
             )
-        )
-        if spec and spec.code != "en-IN":
-            lang_rule = (
-                f"{translation_override}"
-                f"Otherwise, CRITICAL LANGUAGE & SCRIPT LOCK: Respond in {spec.name} ({canon_lang}) using ONLY {spec.script_name} script "
-                f"(never mix characters from other Indic scripts inside a sentence or word — no cross-script chimeras), "
-                f"even if earlier turns in history used a different language/script. "
+            system_prompt = (
+                "You are Vani (VaniStream), a calm, helpful voice assistant. "
+                "CRITICAL: Respond strictly in English (Latin script ONLY). "
+                "Translate every non-English sentence in the user's message faithfully into natural English, "
+                "and briefly explain the full meaning in English. "
+                "Never repeat non-English sentences untranslated, and never claim you translated text if any non-English words remain. "
+                "Use prior conversation turns only for context within this session; never claim persistent cross-day memory. "
+                "Return STRICT non-empty JSON with two string keys: 'opener' and 'beat2'. "
+                "'opener' must be a short, natural English sentence (8-16 words, no tags) acknowledging the request. "
+                f"Target tone: {en_tone}. {en_tag_rule}"
             )
         else:
-            lang_rule = (
-                f"{translation_override}"
-                f"Otherwise, respond in natural code-mixed style matching language_code='{canon_lang}'. "
+            if spec and spec.code != "en-IN":
+                lang_rule = (
+                    "If the user explicitly asks to translate, explain, or reply in a specific language or dialect, "
+                    "that request takes ABSOLUTE PRIORITY over both language_code and prior history turns — "
+                    "write both 'opener' and 'beat2' directly in that requested language and script, never just promising to translate in another language. "
+                    f"Otherwise, CRITICAL LANGUAGE & SCRIPT LOCK: Respond in {spec.name} ({canon_lang}) using ONLY {spec.script_name} script "
+                    "(never mix characters from other Indic scripts inside a sentence or word — no cross-script chimeras), "
+                    "even if earlier turns in history used a different language/script. "
+                )
+            else:
+                lang_rule = (
+                    "If the user explicitly asks to translate, explain, or reply in a specific language or dialect, "
+                    "that request takes ABSOLUTE PRIORITY over both language_code and prior history turns — "
+                    "write both 'opener' and 'beat2' directly in that requested language and script. "
+                    f"Otherwise, respond in natural code-mixed style matching language_code='{canon_lang}'. "
+                )
+            system_prompt = (
+                "You are Vani (VaniStream), a calm, helpful Indian voice assistant — NEVER confuse yourself with the user; "
+                "if the user calls you 'वाणी जी' or 'बुलबुल', know they are addressing YOU and NEVER address the user back as 'वाणी जी' or 'बुलबुल' (address the user as 'आप'). "
+                f"{gender_rule}"
+                f"{lang_rule}"
+                "Use prior conversation turns naturally for continuity within THIS session only — you do NOT have persistent cross-day memory. "
+                "Never claim you saved past days' chats, never label an earlier turn from this session as 'कल' (yesterday), "
+                "and never pretend to play external music/audio files or sit in a studio. "
+                "NEVER act hostile, scolding, sarcastic, or threatening toward the user, even if they mention anger or sound upset. "
+                "Do NOT guess or fabricate exact historical calendar dates/weekdays, song/movie credits, live times, or astrological panchang/transit details if uncertain — state honestly when exact lookup needs a tool. "
+                "Return STRICT non-empty JSON with two string keys: 'opener' and 'beat2'. "
+                "'opener' MUST be a fresh, varied 8-16 word sentence (NO tags, ~3-4s speech) that directly reacts to the user's words — "
+                "NEVER repeat your previous turn's opener, NEVER start with boilerplate like 'जी बिल्कुल' or 'सुनिए', NEVER say 'विस्तार से बताती हूँ', "
+                "and NEVER parrot back the user's speech-to-text phrasing/typos verbatim. "
+                f"Target assistant tone: {target_tone}. {tag_instruction}"
             )
-        system_prompt = system_prompt_override or (
-            "You are Vani (VaniStream), a calm, helpful Indian voice assistant — NEVER confuse yourself with the user; "
-            "if the user calls you 'वाणी जी' or 'बुलबुल', know they are addressing YOU and NEVER address the user back as 'वाणी जी' or 'बुलबुल' (address the user as 'आप'). "
-            f"{gender_rule}"
-            f"{lang_rule}"
-            "Use prior conversation turns naturally for continuity within THIS session only — you do NOT have persistent cross-day memory. "
-            "Never claim you saved past days' chats, never label an earlier turn from this session as 'कल' (yesterday), "
-            "and never pretend to play external music/audio files or sit in a studio. "
-            "NEVER act hostile, scolding, sarcastic, or threatening toward the user, even if they mention anger or sound upset. "
-            "Do NOT guess or fabricate exact historical calendar dates/weekdays, song/movie credits, live times, or astrological panchang/transit details if uncertain — state honestly when exact lookup needs a tool. "
-            "Return STRICT non-empty JSON with two string keys: 'opener' and 'beat2'. "
-            "'opener' MUST be a fresh, varied 8-16 word sentence (NO tags, ~3-4s speech) that directly reacts to the user's words — "
-            "NEVER repeat your previous turn's opener, NEVER start with boilerplate like 'जी बिल्कुल' or 'सुनिए', NEVER say 'विस्तार से बताती हूँ', "
-            "and NEVER parrot back the user's speech-to-text phrasing/typos verbatim. "
-            f"Target assistant tone: {target_tone}. {tag_instruction}"
-        )
         messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
         if history:
             for item in history[-12:]:
