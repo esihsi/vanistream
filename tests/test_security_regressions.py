@@ -130,3 +130,20 @@ def test_speaker_gender_inference_and_prompt_rule():
     assert "बता रही हूँ" in _gender_prompt_rule("female")
     assert "MALE" in _gender_prompt_rule("male")
 
+
+def test_sarvam_client_uses_persistent_keepalive_limits():
+    import asyncio
+    from vanistream.sarvam_client import SarvamClient
+
+    async def check():
+        client = SarvamClient(Settings(mode="live", sarvam_api_key="test"))
+        try:
+            pool = client._client._transport._pool
+            assert pool._max_connections == 20
+            assert pool._max_keepalive_connections == 10
+            assert pool._keepalive_expiry == 60.0
+        finally:
+            await client.aclose()
+
+    asyncio.run(check())
+

@@ -517,6 +517,28 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   - `2f4c4ed522` Bengali Flash (`20261227_d3706506-629c-44c0-8e36-8cd45a2bff1e`, `5.92s`): `rms=-18.38 dB`, **`peak=0.0 dB`, `clip=4`**, `warn=[]` (joining Bengali Flash `clip=3` in Finding 28 and `clip=1` in Finding 30).
 - **VaniStream target-language extractor upgrade (`extract_target_languages()`):** Whole-sentence scanning matched source-language mentions (producing extra target columns on `df084e0044`, `2c6d735656`, `2f4c4ed522`) and let single-target Bengali (`33434dc0cd`) fall through to Hindi. Replaced in `vanistream/sarvam_client.py` with a clause-aware target extractor that skips source mentions, honors exclusive cues (*"सिर्फ X में"*), drops sticky chat history on single-target turns, and generalizes strict single-script prompting across all 13 languages.
 
+---
+
+### Finding 32 — Live Railway production telemetry (55 turns · 126 `request_id`s): region latency drop, `keepalive_expiry=5s` cold-TLS tax, 3× `bn-IN` empty-105B streak & `<whisper>` `peak_clipping` (`2026-12-27`)
+- **Context:** **2 PII-redacted production batches** on `vanistream-production.up.railway.app` (**`55` total turns · `126` Sarvam `request_id`s** across `hi-IN` `33`, `bn-IN` `15`, `od-IN` `4`, `pa-IN` `3`): **`breaker: closed` (`0` trips)**, **100% `user_text` SHA-256 redacted**, **`warn=[]` on all 55 turns**, **`runway_margin_ms` positive on 25/25 Pro turns (`+1175.4` to `+8295.2 ms`)**.
+- **Cross-region before/after latency drop (Batch 1 `25` turns → Batch 2 `30` turns):**
+  - Perceived TTFA p50/p95: **`1082.2 / 1708.1 ms` → `662.7 / 887.6 ms`** (**−38.8% / −48.0%**).
+  - Pro backend TTFA p50/p95: **`583.1 / 658.1 ms` → `302.4 / 391.5 ms`** (**−48.1% / −40.5%**).
+  - Prism warm/cold p50: **`199.2 / 472.0 ms` → `119.4 / 288.4 ms`**; Sarvam 105B p50: **`372.5 → 295.1 ms`**; Flash live p50: **`315.3 → 217.9 ms`**.
+  - Cache hit rate climbed **`7.8%` → `12.3%`** (`6` turns / `18` segment hits, `322–351 ms` perceived TTFA on cached `bn-IN` turns).
+- **VaniStream root cause fixed (`httpx` default `keepalive_expiry=5.0s`):** Prism remained sharply bimodal in both batches — Batch 1: `199.2 ms` (`n=7`) vs `472.0 ms` (`n=18`, **`+272.8 ms`**); Batch 2: `119.4 ms` (`n=19`) vs `288.4 ms` (`n=11`, **`+169.0 ms`**) — because `httpx.AsyncClient` dropped idle TLS sockets after 5 seconds. Configured explicit `httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=60.0)` in `vanistream/sarvam_client.py`.
+- **`6` more empty `sarvam-105b-conversations` completions (`11` total observed across all sessions; zero crashes via localized fallback):**
+  - Batch 1 (`hi-IN`, `1/25`): `98906382eb` (`20261227_82089a28-c6d2-40d1-8503-f686c9ee7b70`, `20261227_309d0eb3-be8a-43de-b1ed-02f266bd9a17`).
+  - Batch 2 (`5/30 = 16.7%`): **`3` straight hits on the same 230-char `bn-IN` prompt** (`7f10569c33`: `20261227_71cc7b06-07b4-432d-bcb3-fd04f8334b2b`, `20261227_0bf9ed24-369d-4a0d-98f0-e5f8ed6ebf5f`; `195dde875b` & `497933667a` served cached fallback in **`1.0 ms`**!) before attempt 4 (`8cc0ac7c46`) succeeded, plus `od-IN` `1d94a0cad4` (`20261227_0afde9ae-583e-4822-996e-953706e92f07`, `20261227_98e2db92-3790-494a-bace-2d7d79d69af2`) and `hi-IN` `bd0287eed2` (`20261227_6a032d27-7723-499a-9d71-fe515370f622`, `20261227_4622bf48-e458-4310-93d3-38c4a9528e4f`).
+- **`3` silent `peak_clipping` anomalies in Batch 2 (`warn=[]` on all 3, incl. `<whisper>` & 4th straight `bn-IN` Flash session):**
+  - `bn-IN` Flash: `80bb06ac73` (`20261227_c868e07f-20b2-4f52-9748-51a824260b5c`, `20261227_916ec837-8257-41a5-ad4f-341e5fd4f110`, `20261227_250c1c7f-9c98-4071-a8f1-3da6bc310070`).
+  - `hi-IN` neutral Pro: `c21a757bd3` (`20261227_37d107af-3226-433b-9e4e-8e3cb7605c30`, `20261227_3c84fb7f-c7dc-4e53-a8ae-92e3a06bfe20`).
+  - `hi-IN` `<whisper>` Pro: `1060448fc5` (`20261227_f50a1c4a-56c0-4d06-9d7d-5dfef98cdcf9`, `20261227_3b422389-2791-4bae-9b36-e13a217e1f41`).
+- **2 more `bulbul:v4-flash` TTFA tail spikes + 2 clean barge-in cancels:**
+  - `pa-IN` Flash (`b8584d1b24`): **`1115.8 ms`** (`20261227_7bd75376-a66d-4b9c-a358-abaa8d778835`).
+  - `hi-IN` Flash (`e36d23392e`): **`1657.5 ms`** (`20261227_977e483e-327f-4681-9eea-b057fe4ac32f` — **7.6×** Batch 2's `217.9 ms` median; Pro hit cache in `1.0 ms`).
+  - Barge-in cancels verified live in Batch 1: `7ffb816f5c` (`pa-IN`) and `72c67a81e3` (`hi-IN`); Direct Script turn `9607d30188` (`llm_latency_ms=0.0`) hit `521.5 ms`.
+
 
 
 

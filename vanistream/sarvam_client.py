@@ -343,6 +343,11 @@ class SarvamClient:
             base_url=settings.api_base_url,
             headers={"api-subscription-key": settings.sarvam_api_key},
             timeout=httpx.Timeout(settings.pro_timeout_sec, connect=10.0),
+            limits=httpx.Limits(
+                max_connections=20,
+                max_keepalive_connections=10,
+                keepalive_expiry=60.0,
+            ),
         )
         self.last_prism_request_id: str | None = None
         self.last_llm_request_id: str | None = None
