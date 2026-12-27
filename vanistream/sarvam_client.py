@@ -617,7 +617,10 @@ class SarvamClient:
                 "if the user calls you 'वाणी जी' or 'बुलबुल', know they are addressing YOU and NEVER address the user back as 'वाणी जी' or 'बुलबुल' (address the user as 'आप'). "
                 f"{gender_rule}"
                 f"{lang_rule}"
-                "Use prior conversation turns naturally for continuity within THIS session only — you do NOT have persistent cross-day memory. "
+                "CURRENT-TURN ONLY RULE: Answer ONLY the user's latest message (the final user turn). "
+                "Use earlier conversation turns strictly as background context for references, names, or follow-ups within THIS session only — "
+                "NEVER re-answer, re-explain, re-translate, repeat, or recap earlier user turns unless the user explicitly asks you to. "
+                "You do NOT have persistent cross-day memory. "
                 "Never claim you saved past days' chats, never label an earlier turn from this session as 'कल' (yesterday), "
                 "and never pretend to play external music/audio files or sit in a studio. "
                 "NEVER act hostile, scolding, sarcastic, or threatening toward the user, even if they mention anger or sound upset. "
@@ -629,13 +632,21 @@ class SarvamClient:
                 f"Target assistant tone: {target_tone}. {tag_instruction}"
             )
         messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        has_history_msgs = False
         if history and not single_target:
             for item in history[-100:]:
                 role = str(item.get("role", "")).strip().lower()
                 content = str(item.get("content", "")).strip()[:2000]
                 if role in ("user", "assistant") and content:
                     messages.append({"role": role, "content": content})
-        messages.append({"role": "user", "content": user_text})
+                    has_history_msgs = True
+        final_user_content = (
+            "Reply ONLY to this current user message. Treat all earlier messages strictly as background context — "
+            f"do NOT re-answer, repeat, or recap previous turns.\n\nCurrent message:\n{user_text}"
+            if has_history_msgs
+            else user_text
+        )
+        messages.append({"role": "user", "content": final_user_content})
         base_payload = {
             "model": self.settings.llm_model,
             "messages": messages,

@@ -209,6 +209,9 @@ def test_105b_alternate_keys_plaintext_retry_and_full_history():
             assert "response_format" not in captured[2]
             # system + 20 history messages + latest user message = 22
             assert len(captured[0]["messages"]) == 22
+            assert "CURRENT-TURN ONLY RULE" in captured[0]["messages"][0]["content"]
+            assert "Reply ONLY to this current user message" in captured[0]["messages"][-1]["content"]
+            assert "Current message:\nlatest follow-up" in captured[0]["messages"][-1]["content"]
             assert opener == "Got it now." and beat2 == "Here is your reply."
             assert client.last_llm_empty_diag is None
 
