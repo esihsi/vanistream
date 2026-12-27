@@ -175,17 +175,44 @@ async def test_english_translation_override_prompt():
         sys_msg_bn = captured[-1]["messages"][0]["content"]
         assert "ONLY Bengali script" in sys_msg_bn
 
-        # Multi-language request (English + Hindi + Bengali) must NOT lock to Latin script ONLY
-        await client.compose_two_beat_reply(
-            user_text="आपको उसको English, हिंदी और बंगाली में explain करना है। Ferry me across the water.",
+        # Multi-language request (English + Hindi + Bengali) must fan out into 3 isolated calls
+        def multi_handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            captured.append(body)
+            sys_txt = body["messages"][0]["content"]
+            if "strictly into English" in sys_txt:
+                out = '{"text": "Twinkle twinkle little star, how I wonder what you are."}'
+            elif "strictly into Bengali" in sys_txt:
+                out = '{"text": "ছোট্ট তারা, আমি ভাবি তুমি আসলে কী।"}'
+            else:
+                out = '{"text": "चमक चमक छोटे तारे, मैं सोचती हूँ तुम क्या हो।"}'
+            return httpx.Response(200, json={"choices": [{"message": {"content": out}}]})
+
+        await client.aclose()
+        client._client = httpx.AsyncClient(
+            base_url="https://api.sarvam.ai",
+            transport=httpx.MockTransport(multi_handler),
+        )
+        before = len(captured)
+        opener, beat2, _ = await client.compose_two_beat_reply(
+            user_text="आपको उसको English, हिंदी और बंगाली में explain करना है। Twinkle twinkle little star.",
             emotion="neutral",
             language_code="hi-IN",
             use_pro_tags=False,
         )
-        sys_msg_multi = captured[-1]["messages"][0]["content"]
-        assert "MULTIPLE languages" in sys_msg_multi
-        assert "Bengali" in sys_msg_multi and "Hindi" in sys_msg_multi and "English" in sys_msg_multi
-        assert "Latin script ONLY" not in sys_msg_multi
+        fanout = captured[before:]
+        assert len(fanout) == 3
+        sys_msgs = [c["messages"][0]["content"] for c in fanout]
+        en_sys = next(s for s in sys_msgs if "strictly into English" in s)
+        hi_sys = next(s for s in sys_msgs if "strictly into Hindi" in s)
+        bn_sys = next(s for s in sys_msgs if "strictly into Bengali" in s)
+        assert "ONLY Latin script" in en_sys and not re.search(r"[\u0900-\u097F]", en_sys)
+        assert "ONLY Devanagari script" in hi_sys
+        assert "ONLY Bengali script" in bn_sys
+        assert "English" in opener and "Bengali" in opener and "Hindi" in opener
+        assert "English: Twinkle twinkle" in beat2
+        assert "Bengali: ছোট্ট তারা" in beat2
+        assert "Hindi: चमक चमक छोटे तारे" in beat2
     finally:
         await client.aclose()
 

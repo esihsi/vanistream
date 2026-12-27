@@ -485,6 +485,22 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   - `1939051133` (`642 ms` TTFA, `gaps=0ms`): translated **both Hindi and Bengali-in-Devanagari** (`"तोमा नाम की"`) → `"What is your name?"` cleanly in English (`cache` hit `"in English."` in `1 ms`).
   - **Follow-up VaniStream fix caught on `17c56732de` (`51.92s` audio in `1792 ms` = `29×` real-time, `0` hard clips):** Asking for `"English, हिंदी और बंगाली"` triggered the pure-English-only lock too greedily, so `105B` explained Hindi & Bengali *in English*. Added `multi_lang_translate` branch in `vanistream/sarvam_client.py` requiring each requested language in its own native script.
 
+---
+
+### Finding 30 — Multi-language single-call `105B` puts Devanagari under `English:` + worst `2018 ms` Flash tail spike (`2026-12-27 10:48–10:49 UTC`)
+- **Context:** **2 turns (`4d268540d6`, `2ca954c2d5`) · 11 TTS segments (`gaps=0ms`, `warn=[]`)** running `f8e3ca6` (`WARN [script_mix]` fired cleanly on both turns).
+- **`English:` emitted Devanagari both times (while Hindi & Bengali were accurate!):**
+  - `4d268540d6` (`20261227_ec68f96c-9829-493b-b5f4-3c3e9a3da841`): **`English: ट्विंकल ट्विंकल लिटिल स्टार, हाउ आई वंडर व्हाट यू आर।`** (transliterated English into Devanagari!), while `Bengali:` and `Hindi:` were crisp native scripts.
+  - `2ca954c2d5` (`20261227_9ac64330-f951-45aa-927c-8c5263f74cd4`): **`English: माँ, मुझे बल और अटल ज्ञान दो, हमेशा अपनी शरण में रखो।`** (pure Hindi under `English:`!), while `Bengali:` was poetic, accurate Bengali.
+- **Architectural fix:** Replaced single overloaded multi-language `105B` call with **parallel single-target `asyncio.gather()` fan-out** inside `SarvamClient.compose_two_beat_reply()` — each requested language gets its own history-free, script-locked prompt (`Latin`, `Devanagari`, `Bengali`, etc.) in ~1× wall-clock latency!
+- **4th verified — and NEW WORST — `bulbul:v4-flash` TTFA tail spike (`2018 ms`!):**
+  - `2ca954c2d5` `flash_continuation` #2 (`20261227_b77ce93a-4fdc-4ed5-9369-a0bdae187e5b`, `3.52s`): **`ttfa=2018 ms`, `first_byte=1835 ms`, `total=2258 ms`** (~9× normal Flash median); `gaps=0ms` still held.
+- **Another Bengali `bulbul:v4-flash` silent `0.0 dBFS` clip (`warn=[]`):**
+  - `4d268540d6` `flash_continuation` #2 (`20261227_38b931cd-47fd-464c-b2b1-6125d32a52c3`, `5.52s`): `rms=-17.65 dB`, **`peak=-0.0 dB`, `clip=1`**, `warn=[]`.
+  - Plus `2ca954c2d5` `flash_continuation` #4 (`20261227_783fc5ff-d4f7-4a89-bd12-74954a9b1866`): `peak=-0.8 dB`.
+- **Minor `saaras:v4` poem slip (`20261227_4444a544-5f47-4b4b-8304-5a5a34f8d112`):** `"रखे सदा माँ तेरी आन"` → `"रखे सदा माँ तेरी यान"`.
+
+
 
 
 

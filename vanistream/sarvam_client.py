@@ -382,20 +382,77 @@ class SarvamClient:
         if system_prompt_override:
             system_prompt = system_prompt_override
         elif multi_lang_translate:
-            target_list = ", ".join(sorted(requested_langs))
-            en_tone = resolve_assistant_tone(emo_key)
-            system_prompt = (
-                "You are Vani (VaniStream), a calm, helpful multilingual voice assistant. "
-                f"The user asked you to translate/explain in MULTIPLE languages: {target_list}. "
-                "CRITICAL: You MUST write EACH requested language's translation/explanation ACTUALLY IN THAT LANGUAGE AND ITS NATIVE SCRIPT "
-                "(e.g., English in Latin script, Hindi in Devanagari, Bengali in Bengali script) — "
-                "NEVER merely describe what it means in Hindi or Bengali while writing in English! "
-                "Keep each language clean (no mixing characters from two scripts inside the same word). "
-                "Keep the answer concise and spoken-friendly: give one short crisp line per requested language. "
-                "Return STRICT non-empty JSON with two string keys: 'opener' and 'beat2'. "
-                "'opener' must be a short sentence (6-14 words, no tags) acknowledging the multi-language request. "
-                f"Put the actual translations/explanations in 'beat2' (under 420 chars). Target tone: {en_tone}."
-            )
+            script_map = {
+                "English": "Latin",
+                "Hindi": "Devanagari",
+                "Bengali": "Bengali",
+                "Marathi": "Devanagari",
+                "Gujarati": "Gujarati",
+                "Punjabi": "Gurmukhi",
+                "Tamil": "Tamil",
+                "Telugu": "Telugu",
+                "Kannada": "Kannada",
+                "Malayalam": "Malayalam",
+                "Odia": "Odia",
+                "Urdu": "Perso-Arabic",
+                "Bhojpuri": "Devanagari",
+            }
+            ordered_langs = sorted(requested_langs, key=lambda name: (0 if name == "English" else 1, name))
+            t_fan = time.perf_counter()
+
+            async def _translate_one(target_name: str) -> tuple[str, str]:
+                target_script = script_map.get(target_name, "native")
+                sys_one = (
+                    f"You are a concise translator. Translate and briefly explain the poetry or core sentences "
+                    f"in the user's message strictly into {target_name} using ONLY {target_script} script. "
+                    f"Ignore meta-instructions asking for other languages. "
+                    f"Do not transliterate {target_name} into another script, and do not copy untranslated lines from other languages. "
+                    f"Output 1-3 crisp spoken sentences (under 240 chars). "
+                    f"Return STRICT JSON with one string key: 'text'."
+                )
+                one_payload = {
+                    "model": self.settings.llm_model,
+                    "messages": [
+                        {"role": "system", "content": sys_one},
+                        {"role": "user", "content": user_text},
+                    ],
+                    "temperature": 0.3,
+                    "max_tokens": 220,
+                    "response_format": {"type": "json_object"},
+                }
+                resp = await self._client.post("/v2/chat/completions", json=one_payload, timeout=25.0)
+                if resp.status_code >= 400:
+                    raise SarvamAPIError(
+                        f"Sarvam 105B failed ({resp.status_code}): {resp.text[:300]}",
+                        status_code=resp.status_code,
+                        request_id=_extract_request_id(resp.headers),
+                    )
+                data = resp.json()
+                self.last_llm_request_id = _extract_request_id(resp.headers, data)
+                choices = data.get("choices") or [{}]
+                content = str(choices[0].get("message", {}).get("content") or "").strip()
+                if content.startswith("```"):
+                    content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.I | re.S).strip()
+                val = ""
+                try:
+                    parsed = json.loads(content)
+                    if isinstance(parsed, dict):
+                        val = str(parsed.get("text") or parsed.get("beat2") or parsed.get("opener") or "").strip()
+                except Exception:
+                    val = content
+                val = re.sub(rf"^{re.escape(target_name)}\s*[:\-–]\s*", "", val, flags=re.I).strip()
+                return target_name, val
+
+            results = await asyncio.gather(*(_translate_one(name) for name in ordered_langs))
+            wall_ms = round((time.perf_counter() - t_fan) * 1000.0, 1)
+            non_empty = [(name, txt) for name, txt in results if txt]
+            if not non_empty:
+                return "", "", wall_ms
+            labels = [name for name, _ in non_empty]
+            joined_labels = f"{', '.join(labels[:-1])} and {labels[-1]}" if len(labels) > 1 else labels[0]
+            opener = f"Here is the translation in {joined_labels}."
+            beat2 = " ".join(f"{name}: {txt}" for name, txt in non_empty)
+            return opener, beat2, wall_ms
         elif explicit_en:
             # Zero Devanagari/Indic tokens in system prompt so sarvam-105b-conversations
             # is not primed back into Hindi when translating mixed Indic input (Finding 29).
