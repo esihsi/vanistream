@@ -405,3 +405,39 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
 - **False cross-day memory claim (`d30de9c263` → `b7171aded3`):** Asked *"क्या आपने कल की हर बात सजोकर रखी है?"*, `105B` promised *"मैंने आपकी हर एक याद को बहुत ध्यान से सहेज कर रखा है"* and then reframed a message from **7 minutes earlier in the same session** (`09:50`) as **"कल" (yesterday)**. Fixed via explicit session-only memory rule in `vanistream/sarvam_client.py`.
 - **Duplicate-input memory bloat:** Rapid consecutive identical submissions (`f268918712` → `3f50dea81a`, `0db87615ae` → `ba7e973db0`) pushed duplicates into `chatHistory`. Fixed in `web/index.html` by deduplicating consecutive identical user prompts while still allowing audio replay.
 
+---
+
+## Live 22-Turn Multilingual Cultural Session (`2026-12-27 10:08–10:18 UTC`, `aparna_hi_customer`)
+
+- **Context:** Rapid code-switching across **Hindi, Bengali, Gujarati, Rajasthani, Punjabi (`pa-IN`), and Marathi (`mr-IN`)** — **22 turns**, **59 TTS segments** (`54` live uncached, `5` cached), **24 `saaras:v4` STT calls**.
+- **Reliability & playback wins:** **`gaps=0ms` on 22/22 turns**, `0` API errors, `warn=[]` on all 59 segments. `saaras:v4` auto-detected `gu-IN`, `bn-IN`, `pa-IN`, and `en-IN` accurately.
+- **Latency summary:**
+  - **Perceived TTFA (19 non-fallback turns):** `611 ms` p50 / `729 ms` p95 (max `1131 ms` due to a `514.3 ms` Prism spike on `76fdabed01`)
+  - **`sarvam-prism`:** `81.3 ms` p50 / `158.5 ms` p95 (max `514.3 ms`)
+  - **`sarvam-105b` (non-fallback):** `329 ms` p50 / `403 ms` p95 (`251–409 ms`)
+  - **`saaras:v4` STT (`24` calls):** `388 ms` p50 / `796 ms` p95
+  - **Pro runway margin:** `+3816 ms` to `+6975 ms` (median `+4818 ms`)
+
+### Finding 24 — `sarvam-105b` 4-script Unicode chimera & mid-word script fusion (`c5a34bcddd`)
+- **4 Indic scripts in ONE sentence (`opener`, `20261227_d02e7087-27aa-4dfd-a420-c93fa40b6846`):**
+  - `আপনার এই স্বপ্ন সত্যি হওয়ার কথা শুনে મારું ହୃଦୟ আনন্দে ತುಂಬি উঠেছে।`
+  - Contains **Bengali + Gujarati (`મારું`) + Odia (`ହୃଦୟ`) + Kannada/Bengali fused inside one token (`ತುಂಬি`)**!
+- **Mid-word script splice & wrong film credit (`pro_beat_2`, `20261227_281b6721-b352-4db8-8ab0-42519136e886`):**
+  - `দিলওয়ালে दुल्हनিয়া লে जायेंगे` — `दुल्हनিয়া` splices **Devanagari + Bengali** in one word; also misidentified *"আমার স্বপ্ন যে সত্যি হলো আজ"* (from the 1981 Bengali film ***Anusandhan***, Kishore Kumar & Lata Mangeshkar) as ***Dilwale Dulhania Le Jayenge***.
+- **Positive TTS resilience:** Both `bulbul:v4-flash` (`552 ms`, `clip=0`, `warn=[]`) and `bulbul:v4-pro` synthesized this 4-script chimera with zero errors or warnings.
+- **VaniStream mitigation:** Added `detect_mixed_indic_scripts()` warning in `vanistream/languages.py` + `vanistream/orchestrator.py` and strengthened script-lock + song/movie credit honesty rules in `vanistream/sarvam_client.py`.
+
+### Finding 25 — Sticky-history language-switch lag (`pa-IN → mr-IN`) & 3 more empty `105B` turns
+- **Sticky language lag (`f7f41dcd89` → `c7db26986a` → `cbb3ffe27b`):** After switching `#langSelect` from `pa-IN` to **`mr-IN (Marathi)`** at `10:17:44`, `105B` kept replying in **Punjabi (Gurmukhi)** for **3 consecutive turns** (`hist=12`), even transliterating `"Jevan Jhalaki"` → `"ਜੀਵੇਨ ਝਲਾਕੀ"` and blending Rajasthani `"मूँ"` into Punjabi `"ਮੂੰਹ"` (*"face/mouth"*). Only switched to clean Marathi on turn 4 (`69e7914817`) when explicitly asked *"मराठी में बोलिए"*.
+- **Bonus TTS win:** `bulbul:v4-flash` synthesized Gurmukhi Punjabi cleanly even with `language_code="mr-IN"`.
+- **3 more empty `sarvam-105b` completions (`5` total across 2 days):** `697329af57` (`253.3 ms`), `7c457a360e` (`213.7 ms`), and `7913b0cbe5` (`210.8 ms`). `697329af57` and `7c457a360e` served the Hindi fallback from cache in **`1 ms`** (`293–347 ms` perceived TTFA). On `7913b0cbe5` (`mr-IN`), our old fallback spoke English — now fixed with localized fallbacks for all 10 Indian languages (`EMPTY_FALLBACK_BY_LANG`) and automatic `chatHistory` reset on language switch in `web/index.html`.
+
+### Finding 26 — `4` more silent `0.0 dBFS` clips (`warn=[]`), incl. neutral Pro & Gujarati Pro
+- **`11 / 54` (20.4%)** uncached segments triggered client-side `-1.0 dBTP` limiting, and **`4 / 54` (7.4%)** hit `0.0 dBFS` with `warn=[]`:
+  - `199fd78d19` `pro_beat_1` (`20261227_a238385e-ed0e-4234-9628-418e2013055f`, Pro `<happy>`, `6.32s`): `peak=-0.0 dB`, **`clip=1`**, `warn=[]`
+  - `69406f6a06` `flash_opener` (`20261227_9a7aca59-017e-4a6a-91fa-d3276a882400`, Flash neutral, `6.16s`): `peak=0.0 dB`, **`clip=1`**, `warn=[]`
+  - `76fdabed01` `pro_beat_2` (`20261227_b7e8a635-85f1-4a28-ba19-8d33d7ef3c68`, **Pro neutral**, `3.36s`): `peak=0.0 dB`, **`clip=1`**, `warn=[]`
+  - `a1f72f700f` `pro_expressive` (`20261227_1fab0c23-a65c-4b05-a309-8dd5f57eda33`, **Gujarati Pro neutral**, `7.04s`): `peak=0.0 dB`, **`clip=2`**, `warn=[]`
+- **Other regional STT notes:** Under `hi-IN`, Marathi *"जेवण झालं का?"* took 4 attempts (`"Jevan Jhalaki."`, `"J1 झाला की।"`, `"जेबन झाला की।"`, `"झेवन झाला की।"`), and Rajasthani *"मोटियार ने देखकर"* flipped to *"मोटियार न देखकर"* (`126830b17e`), triggering safety boilerplate (*"पुलिस से तुरंत संपर्क करें"*). *(Note: `e00bcd2c07` still showed `<happy></happy>` because local client hadn't pulled `0c074a5` yet.)*
+
+

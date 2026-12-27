@@ -96,3 +96,34 @@ def test_multilang_probe_dry_run(tmp_path):
     assert payload["meta"]["errors"] == 0
     assert len(payload["rows"]) == 12  # 4 languages * 3 cases
     assert "10-Language Bulbul v4 Probe Report" in report_file.read_text(encoding="utf-8")
+
+
+def test_localized_empty_fallbacks_and_script_mix_detector():
+    from vanistream.languages import detect_mixed_indic_scripts, get_empty_fallback_text
+
+    # Every supported language gets a non-empty localized fallback (Marathi must NOT fall back to English)
+    for spec in SUPPORTED_LANGUAGES:
+        fb = get_empty_fallback_text(spec.code)
+        assert fb and isinstance(fb, str)
+    assert "माफ" in get_empty_fallback_text("mr-IN")
+    assert "ক্ষমা" not in get_empty_fallback_text("mr-IN")
+    assert "କ୍ଷମା" in get_empty_fallback_text("or-IN")  # alias -> od-IN
+    assert "Sorry" in get_empty_fallback_text("en-IN")
+
+    # Clean single-script Indic sentences with shared Indic danda (।) must NOT trigger
+    clean_pa, spliced_pa = detect_mixed_indic_scripts("ਤੁਹਾਡੀ ਗੱਲ ਸੁਣ ਕੇ ਖੁਸ਼ ਹੋਈ।")
+    assert clean_pa == ["Gurmukhi"] and spliced_pa == []
+    clean_bn, spliced_bn = detect_mixed_indic_scripts("আমি এখন বাংলা কথা বলছি।")
+    assert clean_bn == ["Bengali"] and spliced_bn == []
+
+    # Exact Dec 27 turn c5a34bcddd 4-script chimera + mid-word splice must be caught
+    scripts, spliced = detect_mixed_indic_scripts(
+        "আপনার এই স্বপ্ন সত্যি হওয়ার কথা শুনে મારું ହୃଦୟ আনন্দে ತುಂಬি উঠেছে।"
+    )
+    assert set(scripts) == {"Bengali", "Gujarati", "Odia", "Kannada"}
+    assert "ತುಂಬি" in spliced
+
+    scripts2, spliced2 = detect_mixed_indic_scripts("দিলওয়ালে दुल्हनিয়া লে जायेंगे এর গান।")
+    assert set(scripts2) == {"Bengali", "Devanagari"}
+    assert "दुल्हनিয়া" in spliced2
+

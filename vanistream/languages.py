@@ -270,6 +270,74 @@ def get_language_spec(code: str | None) -> LanguageSpec:
     return LANGUAGE_BY_CODE[canonical]
 
 
+EMPTY_FALLBACK_BY_LANG: dict[str, str] = {
+    "hi-IN": "माफ़ कीजिए, मैं वह बात ठीक से समझ नहीं पाई। कृपया एक बार फिर कहिए।",
+    "bn-IN": "দুঃখিত, আমি কথাটা ঠিক বুঝতে পারিনি। অনুগ্রহ করে আবার বলুন।",
+    "ta-IN": "மன்னிக்கவும், நீங்கள் சொன்னது சரியாகப் புரியவில்லை. தயவுசெய்து மீண்டும் சொல்லுங்கள்.",
+    "te-IN": "క్షమించండి, మీరు చెప్పినది సరిగ్గా అర్థం కాలేదు. దయచేసి మళ్లీ చెప్పండి.",
+    "kn-IN": "ಕ್ಷಮಿಸಿ, ನೀವು ಹೇಳಿದ್ದು ಸರಿಯಾಗಿ ಅರ್ಥವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಹೇಳಿ.",
+    "ml-IN": "ക്ഷമിക്കണം, പറഞ്ഞത് ശരിയായി മനസ്സിലായില്ല. ദയവായി വീണ്ടും പറയൂ.",
+    "mr-IN": "माफ करा, मला ते नीट समजलं नाही. कृपया पुन्हा एकदा सांगा.",
+    "gu-IN": "માફ કરશો, મને એ વાત બરાબર સમજાઈ નહીં. કૃપા કરીને ફરીથી કહો.",
+    "pa-IN": "ਮਾਫ਼ ਕਰਨਾ, ਮੈਨੂੰ ਉਹ ਗੱਲ ਠੀਕ ਤਰ੍ਹਾਂ ਸਮਝ ਨਹੀਂ ਆਈ। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਦੱਸੋ।",
+    "od-IN": "କ୍ଷମା କରିବେ, ମୁଁ ସେ କଥା ଠିକ୍ ଭାବରେ ବୁଝିପାରିଲି ନାହିଁ। ଦୟାକରି ପୁଣି କୁହନ୍ତୁ।",
+    "en-IN": "Sorry, I missed that for a moment. Could you say that again?",
+}
+
+
+def get_empty_fallback_text(code: str | None) -> str:
+    """Return a localized polite retry prompt when Sarvam 105B returns empty content."""
+    try:
+        canonical = normalize_language_code(code)
+    except ValueError:
+        canonical = "en-IN"
+    return EMPTY_FALLBACK_BY_LANG.get(canonical, EMPTY_FALLBACK_BY_LANG["en-IN"])
+
+
+_INDIC_SCRIPT_RANGES: tuple[tuple[str, int, int], ...] = (
+    ("Devanagari", 0x0900, 0x097F),
+    ("Bengali", 0x0980, 0x09FF),
+    ("Gurmukhi", 0x0A00, 0x0A7F),
+    ("Gujarati", 0x0A80, 0x0AFF),
+    ("Odia", 0x0B00, 0x0B7F),
+    ("Tamil", 0x0B80, 0x0BFF),
+    ("Telugu", 0x0C00, 0x0C7F),
+    ("Kannada", 0x0C80, 0x0CFF),
+    ("Malayalam", 0x0D00, 0x0D7F),
+)
+
+
+def detect_mixed_indic_scripts(text: str) -> tuple[list[str], list[str]]:
+    """Detect unexpected Indic script mixing (cross-script chimeras & mid-word splices).
+
+    Ignores Indic danda punctuation (`।`, `॥`, U+0964–U+0965) shared across scripts.
+    Returns `(distinct_indic_scripts, spliced_tokens)`.
+    """
+    def _indic_script(ch: str) -> str | None:
+        cp = ord(ch)
+        if cp in (0x0964, 0x0965):
+            return None
+        for name, lo, hi in _INDIC_SCRIPT_RANGES:
+            if lo <= cp <= hi:
+                return name
+        return None
+
+    scripts: list[str] = []
+    spliced: list[str] = []
+    for token in text.split():
+        tok_scripts: list[str] = []
+        for ch in token:
+            sc = _indic_script(ch)
+            if sc:
+                if sc not in scripts:
+                    scripts.append(sc)
+                if sc not in tok_scripts:
+                    tok_scripts.append(sc)
+        if len(tok_scripts) >= 2:
+            spliced.append(token)
+    return scripts, spliced
+
+
 def list_languages_payload() -> list[dict[str, Any]]:
     return [
         {

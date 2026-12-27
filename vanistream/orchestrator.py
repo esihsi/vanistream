@@ -47,6 +47,7 @@ from .dsp import (
     soft_limit_peak,
     wav_bytes_to_array,
 )
+from .languages import detect_mixed_indic_scripts, get_empty_fallback_text
 from .sarvam_client import (
     MockSarvamClient,
     PrismDecision,
@@ -354,16 +355,23 @@ class VaniStreamOrchestrator:
                     use_pro = False
                     rec.prism_route = "flash"
                     rec.degraded_reason = rec.degraded_reason or "llm_empty_fallback"
-                    raw = (
-                        "माफ़ कीजिए, मैं वह बात ठीक से समझ नहीं पाई। कृपया एक बार फिर कहिए।"
-                        if lang.lower().startswith("hi")
-                        else "Sorry, I missed that for a moment. Could you say that again?"
-                    )
+                    raw = get_empty_fallback_text(lang)
                     emit({
                         "event": "warning",
                         "stage": "llm",
-                        "message": "Sarvam 105B returned an empty reply; speaking safe Flash fallback.",
+                        "message": f"Sarvam 105B returned an empty reply; speaking safe Flash fallback ({lang}).",
                     })
+                else:
+                    indic_scripts, spliced_tokens = detect_mixed_indic_scripts(raw)
+                    if len(indic_scripts) >= 2 or spliced_tokens:
+                        detail = f"scripts={indic_scripts}"
+                        if spliced_tokens:
+                            detail += f" spliced_tokens={spliced_tokens[:3]}"
+                        emit({
+                            "event": "warning",
+                            "stage": "script_mix",
+                            "message": f"Sarvam 105B mixed Indic scripts ({detail}).",
+                        })
 
             limit = cfg.max_pro_chunk_chars
             opener_chunk, beats = split_flash_and_pro_beats(raw, language_code=lang, max_pro_chars=limit)

@@ -659,12 +659,21 @@
     }
 
     $("langSelect").addEventListener("change", (e) => {
+      const prevLang = selectedLang;
       selectedLang = e.target.value;
       const spec = getActiveLangSpec();
+      if (prevLang !== selectedLang && chatHistory.length) {
+        chatHistory = [];
+        updateMemoryBadge();
+      }
       if (spec) {
         $("promptInput").value = spec.sample_story;
         $("directScript").checked = false;
-        appendLog(`LANGUAGE SWITCH → ${spec.code} (${spec.name})`);
+        appendLog(
+          prevLang !== selectedLang
+            ? `LANGUAGE SWITCH → ${spec.code} (${spec.name}) · memory reset to prevent script bleed`
+            : `LANGUAGE SWITCH → ${spec.code} (${spec.name})`
+        );
       }
     });
 

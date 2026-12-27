@@ -81,7 +81,7 @@ python scripts/export_feedback.py --out outputs/beta_feedback_report.md
 4. **Header-Level Observability & Barge-In (`vanistream/sarvam_client.py`)** — Uses `httpx.AsyncClient` directly to record exact byte-level TTFA, `x-tts-warnings`, and `request_id`, and aborts upstream HTTP streams immediately on user interruption (`POST /api/cancel/{turn_id}`).
 5. **Zero-LLM DSP Sanity Checks (`vanistream/dsp.py`)** — Pure `numpy` + stdlib `wave` checks duration-to-character ratios, RMS dBFS, clipping, and trailing silence in milliseconds, plus RMS-matched 45ms equal-power crossfading.
 
-## Verified Beta Field Findings (23 Findings · 10 Indian Languages · 200+ Live Calls)
+## Verified Beta Field Findings (26 Findings · 10 Indian Languages · 250+ Live Calls)
 
 Measured live across Dec 25–27, 2026 via `scripts/eval_suite.py`, `scripts/nobroker_conversation.py`, `scripts/multilang_probe.py`, `scripts/smoke_test.py`, and the web studio. Full reproducible `request_id`s, `x-tts-warnings`, and audio profiles live in [`docs/BETA_FEEDBACK_NOTES.md`](docs/BETA_FEEDBACK_NOTES.md).
 
@@ -108,22 +108,22 @@ Cross-closed 3–4 emotion tags bypass `x-tts-warnings` and collapse cadence sev
 | `f9_cross_closed_4way` | `aparna_hi_customer` (re-run) | 10.07s / 0 / w=0 | **3.20s / 0 / w=0** | **3.15×** |
 | `f9_cross_closed_4way` | `mukul_hi_suspense` | 9.03s / **1** / w=0 | **3.60s / 0 / w=0** | **2.51×** |
 
-### 3 · Summary of All 23 Verified Findings
+### 3 · Summary of All 26 Verified Findings
 
 | # | Finding | Evidence | How VaniStream Handles It |
 |---|---|---|---|
-| **1, 12, 18, 21** | **Silent `0.0 dBFS` clipping (`warn=[]`)** | Hits `<angry>`, `<happy>` (with **or without** `[LAUGH]`), neutral Pro & plain untagged **Flash** (~1 in 8 segments; incl. `mr-IN` `clip=4`) | Zero-LLM DSP detector + `-1.0 dBTP` live PCM & Web Audio soft limiter (`CLIENT -1dBTP`) |
+| **1, 12, 18, 21, 26** | **Silent `0.0 dBFS` clipping (`warn=[]`)** | Hits `<angry>`, `<happy>` (with/without `[LAUGH]`), neutral Pro, Gujarati Pro & untagged **Flash** (~1 in 8 segments; incl. `mr-IN` `clip=4`) | Zero-LLM DSP detector + `-1.0 dBTP` live PCM & Web Audio soft limiter (`CLIENT -1dBTP`) |
 | **2** | **Emotion stacking dampens `<angry>`** | Stacked `<whisper>+[SIGH]+<angry>` sounded flat; isolated `<angry>` hit hard | `split_emotion_beats()` isolates each emotion into parallel Pro `/stream` calls |
 | **3** | **Flash → Pro loudness cliff** | Same-speaker `hi-IN` seam showed `+3.8` to `+4.7 dB` (`+4.31 dB` Dec 27 neutral drop); 10-lang non-whisper median `+0.85 dB` | Locked per-segment gain (`30 ms` ramp) + tag-aware `EMOTION_TARGET_DBFS` + gentler compression |
-| **4, 13, 21** | **`44B` WAV header & `1.5–1.7s` tail spikes** | Header arrives `~47–68 ms` before first PCM; Flash hit `1500–1698 ms` tails **3×** (while Pro stayed `<= 283 ms`) | Separates `first_byte_ms` vs `pcm_ttfa_ms`; held cushion kept **`gaps=0ms`** across 68+ live UI turns |
-| **5** | **Missing speaker `gender` metadata** | Female voice emitted masculine Hindi verbs until prompted (`0/77+` slips after fix) | `infer_speaker_gender()` injects Indic grammatical gender rule into 105B |
+| **4, 13, 21** | **`44B` WAV header & `1.5–1.7s` tail spikes** | Header arrives `~47–68 ms` before first PCM; Flash hit `1500–1698 ms` tails **3×** (while Pro stayed `<= 283 ms`) | Separates `first_byte_ms` vs `pcm_ttfa_ms`; held cushion kept **`gaps=0ms`** across 90+ live UI turns |
+| **5** | **Missing speaker `gender` metadata** | Female voice emitted masculine Hindi verbs until prompted (`0/99+` slips after fix) | `infer_speaker_gender()` injects Indic grammatical gender rule into 105B |
 | **6–7** | **Nested/repeated tags & precedence** | Cleanly warns & confirms **innermost/last wins** (`<whisper><fear>`→`<fear>`, `...<shout>`→`<shout>`) | `_balance_tags()` deduplicates repeated open/close tags emitted by 105B |
 | **8–9** | **Cross-closed tags collapse cadence silently** | `9.59–13.83s` (`1.89–4.26 ch/s`) with incomplete or zero `x-tts-warnings` | `flatten_conflicting_emotions()` + tag-stripped `chars_per_sec` (`< 5.5` flag) |
 | **10, 14** | **Prism `noul` miss vs keyword `angry` FPs** | `0/5` support moods escalated via `noul`, while meta-`"गुस्सा"` & past-tense stories scored `angry=2.0+` | `should_route_to_pro()` rescues genuine mood + `resolve_assistant_tone()` never mirrors user anger |
 | **11** | **`[SIGH]` + `<whisper>` RMS swing** | Ear-checked: stayed whispered, yet RMS jumped `+10.5 dB` (`-28.8 → -18.3 dB`) | Documents why whole-clip RMS alone cannot classify `<whisper>` with `[SIGH]` |
-| **15, 22** | **`saaras:v4` 30s limit & Chhath Puja `सूप`→`"soup"`** | `HTTP 400` >30s; 4/10 stories hit 28s auto-stop; `"सूप"` transcribed as `"soup"` (`"वह स्वादिष्ट soup"`) | `28s` UI mic countdown auto-stop (saved 7 live turns cleanly) + 6-turn bounded `history` |
-| **16–17, 23** | **Empty `105B` turns, empty `<happy></happy>`, `डॉ.` split, `1965-05-11` & false memory** | 2 empty JSON turns (fallback fired live on `e95b18d610`); `<happy></happy>` wrapper; claimed cross-day memory & called 7-min-old chat `"कल"` | Empty-JSON retry + polite Flash fallback, empty-tag stripping, whitespace trim, session-only memory rule, UI duplicate-turn dedup |
-| **19** | **Dialect & script code-switching** | Gujarati script synthesized cleanly under `hi-IN` (`11.16 ch/s`); Bhojpuri `"तोहरा"` transcribed as `"तरह"`, `<happy>` at `6.02 ch/s` | Prompt allows native-script dialect/language switching when user explicitly asks |
+| **15, 22** | **`saaras:v4` 30s limit & Chhath Puja `सूप`→`"soup"`** | `HTTP 400` >30s; 4/10 stories hit 28s auto-stop; `"सूप"` transcribed as `"soup"` (`"वह स्वादिष्ट soup"`) | `28s` UI mic countdown auto-stop (saved 7+ live turns cleanly) + 6-turn bounded `history` |
+| **16–17, 23, 25** | **5 empty `105B` turns, `<happy></happy>`, `डॉ.` split & false memory** | 5 empty JSON turns (fallback served cached in `1 ms`!); claimed cross-day memory & called 7-min-old chat `"कल"` | Empty-JSON retry + localized 10-language fallbacks, empty-tag stripping, session-only memory rule, dup dedup |
+| **19, 24–25** | **4-script Unicode chimera, sticky lang lag & dialects** | `c5a34bcddd` mixed **Bengali+Gujarati+Odia+Kannada** (`ತುಂಬি`) + fused `दुल्हनিয়া` & misnamed *Anusandhan* as *DDLJ*; `pa-IN → mr-IN` stayed Punjabi 3 turns | `detect_mixed_indic_scripts()` warning, strict script-lock prompt, auto history reset on language switch |
 | **20** | **10-Indian-language matrix (`30/30` OK)** | `hi, bn, ta, te, kn, ml, mr, gu, pa, od` — Pro `<whisper>` median **`137.1 ms`** vs Flash **`171.1 ms`**; `od-IN` (`−4.70 dB`) & `mr-IN` (`−6.83 dB`) whisper drop weaker than `kn-IN` (`−12.76 dB`) | `vanistream/languages.py` + `scripts/multilang_probe.py` + UI language dropdown (`or-IN → od-IN` alias) |
 
 ### 4 · Live 10-Language Probe (`20261226_135149`, `aparna_hi_customer`, `30/30` OK)
@@ -140,6 +140,8 @@ Run across all **10 Indian languages** (`hi-IN, bn-IN, ta-IN, te-IN, kn-IN, ml-I
   - **29 uncached non-empty turns perceived TTFA p50/p95:** **`551 / 676 ms`** (`271–384 ms` on cache hits) · **Prism warm:** `96.3 / 155.7 ms` · **105B:** `235.8 / 378.8 ms` · **Saaras v4 STT (`33` calls):** `507 / 861 ms` (`0` errors; 3 turns auto-saved at 28s) · **Audio gaps:** **`0 ms` on 34/34 audio turns** · **0** gender slips, **0** hostile mood responses.
 - **12-turn Hindi storytelling memory session (`Dec 27, 09:47–09:57 UTC`, `aparna_hi_customer`):**
   - **36 live TTS streams (`gaps=0ms` on 12/12 turns, `warn=[]` on 36/36):** Perceived TTFA **`669 / 789 ms`** · Flash TTFA `227 / 736 ms` (max `1612 ms`) · Pro TTFA **`253 / 278 ms`** (max `283 ms`) · `9/36` limited (`2` `<happy>` `0.0 dBFS` clips without `[LAUGH]`) · `4/10` STT calls auto-stopped at 28s · empty-LLM fallback fired cleanly on `e95b18d610`.
+- **22-turn multilingual cultural session (`Dec 27, 10:08–10:18 UTC`, `hi → gu → bn → pa → mr`):**
+  - **59 TTS streams (`gaps=0ms` on 22/22 turns, `warn=[]` on 59/59):** Perceived TTFA (19 non-fallback) **`611 / 729 ms`** · Prism `81.3 / 158.5 ms` · 105B `329 / 403 ms` · Saaras v4 STT (`24` calls) `388 / 796 ms` · `11/54` uncached limited (`4` silent `0.0 dBFS` clips) · `3` empty-LLM fallbacks (2 cached at `1 ms`!).
 - **Saaras v4 closed-loop check:** **`0 / 49`** spoken tag leaks (`22` matrix clips + `27` NoBroker clips); Hinglish real-estate terms (`Koramangala`, `Indiranagar`, `2BHK`, `₹35,000`, `₹1.5 lakh`, `5/1`, `KYC`, `UPI`, `EMI`, `NOC`) nailed (`1150 sq.ft` read digit-by-digit).
 
 ## Production Deployment & Runbook

@@ -336,18 +336,35 @@ class SarvamClient:
         else:
             tag_instruction = "Write 'beat2' (1-2 crisp sentences, under 240 chars) in a natural, conversational tone with NO emotion tags."
         gender_rule = _gender_prompt_rule(speaker_gender)
+        from .languages import LANGUAGE_BY_CODE, normalize_language_code
+        try:
+            canon_lang = normalize_language_code(language_code)
+            spec = LANGUAGE_BY_CODE.get(canon_lang)
+        except ValueError:
+            canon_lang = language_code
+            spec = None
+        if spec and spec.code != "en-IN":
+            lang_rule = (
+                f"CRITICAL LANGUAGE & SCRIPT LOCK: Respond in {spec.name} ({canon_lang}) using ONLY {spec.script_name} script "
+                f"(never mix characters from other Indic scripts inside a sentence or word — no cross-script chimeras), "
+                f"even if earlier turns in history used a different language/script, "
+                f"UNLESS the user explicitly asks to reply in another Indian language or dialect (in which case use ONLY that target language's native script). "
+            )
+        else:
+            lang_rule = (
+                f"Respond in natural code-mixed style matching language_code='{canon_lang}' by default, "
+                "UNLESS the user asks to reply in another Indian language or dialect (in which case answer directly in that requested language/dialect using its native script). "
+            )
         system_prompt = system_prompt_override or (
             "You are Vani (VaniStream), a calm, helpful Indian voice assistant — NEVER confuse yourself with the user; "
             "if the user calls you 'वाणी जी' or 'बुलबुल', know they are addressing YOU and NEVER address the user back as 'वाणी जी' or 'बुलबुल' (address the user as 'आप'). "
             f"{gender_rule}"
-            f"Respond in natural code-mixed style matching language_code='{language_code}' by default "
-            "(keep Indic words in native script, e.g. Devanagari for Hindi), UNLESS the user asks to reply in another "
-            "Indian language or dialect (e.g. Gujarati, Bhojpuri), in which case answer directly in that requested language/dialect using its native script. "
+            f"{lang_rule}"
             "Use prior conversation turns naturally for continuity within THIS session only — you do NOT have persistent cross-day memory. "
             "Never claim you saved past days' chats, never label an earlier turn from this session as 'कल' (yesterday), "
             "and never pretend to play external music/audio files or sit in a studio. "
             "NEVER act hostile, scolding, sarcastic, or threatening toward the user, even if they mention anger or sound upset. "
-            "Do NOT guess or fabricate exact historical calendar dates/weekdays, live times, or astrological panchang/transit details if uncertain — state honestly when exact lookup needs a tool. "
+            "Do NOT guess or fabricate exact historical calendar dates/weekdays, song/movie credits, live times, or astrological panchang/transit details if uncertain — state honestly when exact lookup needs a tool. "
             "Return STRICT non-empty JSON with two string keys: 'opener' and 'beat2'. "
             "'opener' MUST be a fresh, varied 8-16 word sentence (NO tags, ~3-4s speech) that directly reacts to the user's words — "
             "NEVER repeat your previous turn's opener, NEVER start with boilerplate like 'जी बिल्कुल' or 'सुनिए', NEVER say 'विस्तार से बताती हूँ', "
