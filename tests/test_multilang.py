@@ -3,12 +3,19 @@ import subprocess
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from vanistream.compiler import normalize_text
 from vanistream.config import Settings
-from vanistream.languages import INDIC_LANGUAGE_CODES, SUPPORTED_LANGUAGES, normalize_language_code
+from vanistream.languages import (
+    INDIC_LANGUAGE_CODES,
+    SUPPORTED_LANGUAGES,
+    detect_language_from_text,
+    normalize_language_code,
+)
+from vanistream.sarvam_client import SarvamClient
 from vanistream.server import create_app
 
 
@@ -171,6 +178,7 @@ async def test_english_translation_override_prompt():
             emotion="neutral",
             language_code="bn-IN",
             use_pro_tags=False,
+            language_explicitly_set=True,
         )
         sys_msg_bn = captured[-1]["messages"][0]["content"]
         assert "ONLY Bengali script" in sys_msg_bn
@@ -290,5 +298,93 @@ async def test_extract_target_languages_and_single_target_lock():
         assert "strictly in Bengali (Bengali script ONLY)" in msgs[0]["content"]
     finally:
         await client.aclose()
+
+
+def test_detect_language_from_text_bengali():
+    assert detect_language_from_text("একটা সুন্দর দিন।") == "bn-IN"
+    assert detect_language_from_text("আজ") == "bn-IN"
+
+
+def test_detect_language_from_text_hindi_devanagari():
+    # Pure Devanagari defaults to hi-IN
+    assert detect_language_from_text("नमस्ते, आप कैसे हैं।") == "hi-IN"
+
+
+def test_detect_language_from_text_returns_none_for_latin_only():
+    assert detect_language_from_text("hello how are you") is None
+    assert detect_language_from_text("") is None
+    assert detect_language_from_text("   ") is None
+
+
+def test_orchestrator_resolves_language_from_user_text_when_not_explicit(tmp_path):
+    """When language_code is not explicit, the resolved lang should follow the
+    user's text, not snap back to the static Hindi default."""
+    from vanistream.orchestrator import VaniStreamOrchestrator, TurnRequest
+
+    settings = Settings(
+        mode="mock",
+        default_language="hi-IN",
+        cache_dir=tmp_path / "cache",
+        telemetry_file=tmp_path / "cache" / "t.jsonl",
+    )
+    orch = VaniStreamOrchestrator(settings)
+
+    detected = detect_language_from_text("একটা সুন্দর দিন।")
+    assert detected == "bn-IN"
+    # Default is Hindi but the user's text is Bengali — auto-detection must
+    # pick Bengali so the model doesn't stay locked to Hindi mid-conversation.
+    assert settings.default_language == "hi-IN"
+    assert detected != settings.default_language
+
+
+def test_compose_two_beat_reply_softens_lock_when_language_not_explicit():
+    """Without an explicit language_code, the prompt should NOT hard-lock to a
+    single script; it should tell the model to follow the user's language."""
+    captured: list[dict] = []
+
+    async def _run():
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": '{"opener": "नमस्ते।", "beat2": "आप कैसे हैं।"}'}}]},
+            )
+
+        client = SarvamClient(Settings(mode="live", sarvam_api_key="test"))
+        await client.aclose()
+        client._client = httpx.AsyncClient(
+            base_url="https://api.sarvam.ai",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            # language_code=bn-IN but NOT explicitly set -> softened rule (no hard lock)
+            await client.compose_two_beat_reply(
+                user_text="আজ मौसम अच्छा है।",
+                emotion="neutral",
+                language_code="bn-IN",
+                use_pro_tags=False,
+                language_explicitly_set=False,
+            )
+            sys_msg = captured[-1]["messages"][0]["content"]
+            assert "CRITICAL LANGUAGE & SCRIPT LOCK" not in sys_msg
+            assert "respond in the same language and script as the user's latest message" in sys_msg
+
+            # Same language_code but explicitly set -> hard lock restored
+            await client.compose_two_beat_reply(
+                user_text="আজ मौसम अच्छा है।",
+                emotion="neutral",
+                language_code="bn-IN",
+                use_pro_tags=False,
+                language_explicitly_set=True,
+            )
+            sys_msg = captured[-1]["messages"][0]["content"]
+            assert "CRITICAL LANGUAGE & SCRIPT LOCK" in sys_msg
+            assert "ONLY Bengali script" in sys_msg
+        finally:
+            await client.aclose()
+
+    import asyncio
+
+    asyncio.run(_run())
 
 

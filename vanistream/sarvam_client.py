@@ -468,6 +468,7 @@ class SarvamClient:
         speaker_gender: str | None = None,
         history: list[dict[str, str]] | None = None,
         system_prompt_override: str | None = None,
+        language_explicitly_set: bool = False,
     ) -> tuple[str, str, float]:
         """Use Sarvam 105B Conversations to return (opener_sentence, expressive_beat, latency_ms)."""
         emo_key = (emotion or "neutral").strip().lower()
@@ -597,14 +598,29 @@ class SarvamClient:
                 )
         else:
             if spec and spec.code != "en-IN":
-                lang_rule = (
-                    "If the user explicitly asks to translate, explain, or reply in a specific language or dialect, "
-                    "that request takes ABSOLUTE PRIORITY over both language_code and prior history turns — "
-                    "write both 'opener' and 'beat2' directly in that requested language and script, never just promising to translate in another language. "
-                    f"Otherwise, CRITICAL LANGUAGE & SCRIPT LOCK: Respond in {spec.name} ({canon_lang}) using ONLY {spec.script_name} script "
-                    "(never mix characters from other Indic scripts inside a sentence or word — no cross-script chimeras), "
-                    "even if earlier turns in history used a different language/script. "
-                )
+                if language_explicitly_set:
+                    # Client pinned a language: enforce a hard script lock so the
+                    # model never drifts away from the requested language.
+                    lang_rule = (
+                        "If the user explicitly asks to translate, explain, or reply in a specific language or dialect, "
+                        "that request takes ABSOLUTE PRIORITY over both language_code and prior history turns — "
+                        "write both 'opener' and 'beat2' directly in that requested language and script, never just promising to translate in another language. "
+                        f"Otherwise, CRITICAL LANGUAGE & SCRIPT LOCK: Respond in {spec.name} ({canon_lang}) using ONLY {spec.script_name} script "
+                        "(never mix characters from other Indic scripts inside a sentence or word — no cross-script chimeras), "
+                        "even if earlier turns in history used a different language/script. "
+                    )
+                else:
+                    # Language was auto-detected from the user's text / history.
+                    # Do not hard-lock: let the model follow the user's current
+                    # language so a mid-conversation language switch is honored.
+                    lang_rule = (
+                        "If the user explicitly asks to translate, explain, or reply in a specific language or dialect, "
+                        "that request takes ABSOLUTE PRIORITY — write both 'opener' and 'beat2' directly in that requested language and script. "
+                        f"Otherwise, respond in the same language and script as the user's latest message. "
+                        f"Do not force {spec.name} ({canon_lang}) if the user is writing in another Indian language; "
+                        "detect the user's language from their message and reply in that language and script. "
+                        "(never mix characters from other Indic scripts inside a sentence or word — no cross-script chimeras). "
+                    )
             else:
                 lang_rule = (
                     "If the user explicitly asks to translate, explain, or reply in a specific language or dialect, "
@@ -1002,6 +1018,7 @@ class MockSarvamClient:
         speaker_gender: str | None = None,
         history: list[dict[str, str]] | None = None,
         system_prompt_override: str | None = None,
+        language_explicitly_set: bool = False,
     ) -> tuple[str, str, float]:
         from .languages import get_language_spec
 

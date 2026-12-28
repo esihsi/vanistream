@@ -47,7 +47,11 @@ from .dsp import (
     soft_limit_peak,
     wav_bytes_to_array,
 )
-from .languages import detect_mixed_indic_scripts, get_empty_fallback_text
+from .languages import (
+    detect_language_from_text,
+    detect_mixed_indic_scripts,
+    get_empty_fallback_text,
+)
 from .sarvam_client import (
     MockSarvamClient,
     PrismDecision,
@@ -64,6 +68,7 @@ class TurnRequest:
     text: str
     mode: str = "vanistream"  # vanistream | raw_pro | flash_only
     language_code: str | None = None
+    language_explicit: bool = False  # True when the client supplied language_code
     direct_script: bool = False  # If True, bypass LLM and perform user's text directly
     sanitize_tags: bool = True  # Flatten nested/cross-closed conflicting tags before calling Pro
     flash_speaker: str | None = None
@@ -89,6 +94,27 @@ def should_route_to_pro(
     if prism.emotion != "neutral" and prism.acting_score >= emotion_score_threshold:
         return True, "emotion_score_rescue"
     return False, "neutral_flash"
+
+
+def _language_from_history(
+    history: list[dict[str, str]] | None,
+) -> str | None:
+    """Best-effort language recovery from the most recent user/assistant turn.
+
+    Used when the client does not send an explicit language_code, so a
+    mid-conversation language switch is carried forward instead of snapping
+    back to the static default.
+    """
+    if not history:
+        return None
+    for item in reversed(history):
+        content = str(item.get("content", "")).strip()
+        role = str(item.get("role", "")).strip().lower()
+        if role in ("user", "assistant") and content:
+            detected = detect_language_from_text(content)
+            if detected:
+                return detected
+    return None
 
 
 class VaniStreamOrchestrator:
@@ -299,7 +325,21 @@ class VaniStreamOrchestrator:
         self, req: TurnRequest, turn_id: str, emit: Callable[[dict[str, Any]], None]
     ) -> None:
         cfg = self.settings
-        lang = req.language_code or cfg.default_language
+        # Language resolution: explicit client choice > auto-detect from user text
+        # > last language used in conversation history > static default.
+        # This lets a user switch languages mid-conversation without resetting.
+        lang = cfg.default_language
+        language_explicit = bool(req.language_explicit and req.language_code)
+        if language_explicit:
+            lang = req.language_code
+        else:
+            detected = detect_language_from_text(req.text)
+            if detected:
+                lang = detected
+            else:
+                hist_lang = _language_from_history(req.history)
+                if hist_lang:
+                    lang = hist_lang
         flash_speaker = req.flash_speaker or cfg.flash_speaker
         pro_speaker = req.pro_speaker or cfg.pro_speaker
         t0 = time.perf_counter()
@@ -368,7 +408,9 @@ class VaniStreamOrchestrator:
                     user_text=req.text, emotion=prism.emotion,
                     language_code=lang, use_pro_tags=use_pro,
                     speaker_gender=speaker_gender,
-                    history=req.history or None)
+                    history=req.history or None,
+                    language_explicitly_set=language_explicit,
+                )
                 raw = f"{opener} {beat2}".strip()
                 if not raw:
                     use_pro = False

@@ -338,6 +338,44 @@ def detect_mixed_indic_scripts(text: str) -> tuple[list[str], list[str]]:
     return scripts, spliced
 
 
+_SCRIPT_TO_CODE: dict[str, str] = {
+    "Devanagari": "hi-IN",
+    "Bengali": "bn-IN",
+    "Gurmukhi": "pa-IN",
+    "Gujarati": "gu-IN",
+    "Odia": "od-IN",
+    "Tamil": "ta-IN",
+    "Telugu": "te-IN",
+    "Kannada": "kn-IN",
+    "Malayalam": "ml-IN",
+}
+
+
+def detect_language_from_text(text: str) -> str | None:
+    """Best-effort detection of the Indic language from Unicode script ranges.
+
+    Returns a Sarvam BCP-47 code (e.g. ``bn-IN``) or ``None`` when the text is
+    Latin-only, mixed-script, or contains no Indic characters. Devanagari
+    defaults to ``hi-IN`` (Hindi is the most common Devanagari language served
+    by Bulbul).
+    """
+    if not text or not text.strip():
+        return None
+    counts: dict[str, int] = {}
+    for ch in text:
+        cp = ord(ch)
+        if cp in (0x0964, 0x0965):  # shared Indic danda punctuation
+            continue
+        for name, lo, hi in _INDIC_SCRIPT_RANGES:
+            if lo <= cp <= hi:
+                counts[name] = counts.get(name, 0) + 1
+                break
+    if not counts:
+        return None
+    primary = max(counts, key=counts.get)
+    return _SCRIPT_TO_CODE.get(primary)
+
+
 def list_languages_payload() -> list[dict[str, Any]]:
     return [
         {

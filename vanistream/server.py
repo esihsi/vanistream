@@ -328,6 +328,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             text=payload.text,
             mode=payload.mode,
             language_code=payload.language_code,
+            language_explicit=payload.language_code is not None,
             direct_script=payload.direct_script,
             sanitize_tags=payload.sanitize_tags,
             flash_speaker=payload.flash_speaker,
