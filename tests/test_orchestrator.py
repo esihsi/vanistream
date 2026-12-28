@@ -306,3 +306,39 @@ async def test_empty_105b_retry_and_orchestrator_fallback(tmp_path):
     assert done["event"] == "turn_complete"
     assert done["telemetry"]["degraded_reason"] == "llm_empty_fallback"
 
+
+@pytest.mark.asyncio
+async def test_untagged_pro_beats_demoted_to_packed_flash_continuation(tmp_path):
+    from vanistream.sarvam_client import PrismDecision
+
+    orch, client = _make_orch(tmp_path)
+
+    async def _pro_happy(_text: str) -> PrismDecision:
+        return PrismDecision(0.82, "happy", {"happy": 0.9}, 3.1, 80.0)
+
+    async def _untagged_reply(**_kwargs):
+        return (
+            "पहला वाक्य।",
+            "दूसरा वाक्य छोटा है। तीसरा वाक्य भी छोटा है। चौथा वाक्य भी यहीं है।",
+            100.0,
+        )
+
+    client.decide_routing = _pro_happy
+    client.compose_two_beat_reply = _untagged_reply
+
+    events = [
+        e
+        async for e in orch.run_turn_events(
+            TurnRequest(text="मुझे एक अच्छी खबर मिली है!", mode="vanistream")
+        )
+    ]
+    compiled = next(e for e in events if e["event"] == "script_compiled")
+    assert compiled["pro_beats"] == []
+    assert compiled["demoted_to_flash"] >= 1
+
+    audio_segs = [e for e in events if e["event"] == "audio_segment"]
+    assert [s["segment"] for s in audio_segs] == ["flash_opener", "flash_continuation"]
+    assert all(s["model"] == orch.settings.flash_model for s in audio_segs)
+    done = events[-1]
+    assert done["telemetry"]["pro_transport"] == "skipped"
+

@@ -448,7 +448,21 @@ class VaniStreamOrchestrator:
             nested_conflicts = detect_nested_emotion_conflicts(raw)
 
             sanitized_winners: list[str] = []
+            demoted_to_flash = 0
             plan: list[tuple[str, str, bool]] = []
+
+            def _push_flash_cont(piece: str) -> None:
+                if not piece:
+                    return
+                if (
+                    plan
+                    and plan[-1][0] == "flash_continuation"
+                    and len(plan[-1][1]) + 1 + len(piece) <= limit
+                ):
+                    plan[-1] = ("flash_continuation", f"{plan[-1][1]} {piece}", False)
+                else:
+                    plan.append(("flash_continuation", piece, False))
+
             if req.mode == "raw_pro" and use_pro:
                 # A fair baseline speaks the whole script, packed up to the request limit.
                 packed: list[str] = []
@@ -462,24 +476,40 @@ class VaniStreamOrchestrator:
                 if opener_chunk.text:
                     plan.append(("flash_opener", opener_chunk.text, False))
                 if use_pro:
-                    for i, beat in enumerate(beats, start=1):
+                    prepared: list[tuple[str, bool]] = []
+                    for beat in beats:
                         beat_text = beat.text
                         if req.sanitize_tags:
                             beat_text, winner = flatten_conflicting_emotions(beat_text)
                             if winner:
                                 sanitized_winners.append(winner)
-                        name = "pro_expressive" if len(beats) == 1 else f"pro_beat_{i}"
-                        plan.append((name, beat_text, True))
+                        beat_tags, _ = extract_tags(beat_text)
+                        if beat_tags:
+                            prepared.append((beat_text, True))
+                        else:
+                            plain = strip_tags(beat_text)
+                            if plain:
+                                prepared.append((plain, False))
+                                demoted_to_flash += 1
+                    pro_count = sum(1 for _, is_p in prepared if is_p)
+                    pro_idx = 0
+                    for text_item, is_p in prepared:
+                        if is_p:
+                            pro_idx += 1
+                            name = "pro_expressive" if pro_count == 1 else f"pro_beat_{pro_idx}"
+                            plan.append((name, text_item, True))
+                        else:
+                            _push_flash_cont(text_item)
                 else:
                     for beat in beats:
-                        text = strip_tags(beat.text)
-                        if text:
-                            plan.append(("flash_continuation", text, False))
+                        _push_flash_cont(strip_tags(beat.text))
 
+            pro_beat_count = sum(1 for _, _, is_p in plan if is_p)
             emit({"event": "script_compiled", "turn_id": turn_id,
                   "llm_latency_ms": rec.llm_latency_ms, "full_text": raw,
                   "flash_opener": opener_chunk.text,
                   "pro_beats": [t for _, t, is_p in plan if is_p],
+                  "demoted_to_flash": demoted_to_flash,
                   "normalizations": full[0].normalized_changes if full else [],
                   "tags": rec.tags_used, "unknown_tags": unknown,
                   "nested_tag_conflicts": nested_conflicts,
@@ -644,7 +674,7 @@ class VaniStreamOrchestrator:
                       "ready_ms": round(ready, 1), "first_byte_ms": res.ttfa_ms,
                       "first_chunk_bytes": res.first_chunk_bytes, "chunk_count": res.chunk_count,
                       "total_ms": res.total_ms, "runway_margin_ms": runway,
-                      "emotion_isolated": pro and len(beats) > 1, "request_id": res.request_id,
+                      "emotion_isolated": pro and pro_beat_count > 1, "request_id": res.request_id,
                       "warnings": res.warnings, "text": text,
                       "acoustic": report.__dict__ if report else None,
                       "client_fixed": client_fixed,

@@ -539,6 +539,20 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   - `hi-IN` Flash (`e36d23392e`): **`1657.5 ms`** (`20261227_977e483e-327f-4681-9eea-b057fe4ac32f` — **7.6×** Batch 2's `217.9 ms` median; Pro hit cache in `1.0 ms`).
   - Barge-in cancels verified live in Batch 1: `7ffb816f5c` (`pa-IN`) and `72c67a81e3` (`hi-IN`); Direct Script turn `9607d30188` (`llm_latency_ms=0.0`) hit `521.5 ms`.
 
+---
+
+### Finding 33 — 180-turn live Railway telemetry (`2026-12-28`): sentence-level fan-out, untagged Pro waste, `en-IN` Flash clipping & `1.88s` Flash spike
+- **Context:** **180 PII-redacted turns across 10 unique users** on `vanistream-production.up.railway.app` (`hi-IN`, `en-IN`, `bn-IN`, `ml-IN`):
+  - Perceived TTFA p50/p95: **`669.8 / 991.7 ms`** · Pro backend TTFA p50/p95: **`206.3 / 450.4 ms`** · **`breaker: closed` (`0` trips)** · **`degraded_fallbacks: 0`** · **`warn=[]` on all 180 turns**.
+  - Positive `runway_margin_ms` on every Pro turn (**`+2481.4` to `+5350.2 ms`**).
+  - Cache saturation: `500/500` entries (`101.8 MB`, `75` evictions, `2.15%` hit rate).
+- **2 VaniStream optimizations exposed & fixed:**
+  1. **Unpacked sentence fan-out (`vanistream/compiler.py`):** `split_flash_and_pro_beats()` emitted one `CompiledChunk` per sentence instead of packing compatible adjacent sentences up to `480` chars — causing up to **17 TTS calls in one turn** (`64b77140ec`) and premature LRU cache eviction (`557` lookups across `180` turns). Added `pack_beats()` to merge adjacent untagged or same-emotion sentences up to `max_pro_chars` while keeping distinct emotions isolated.
+  2. **Tagless Pro routing waste (`vanistream/orchestrator.py`):** **7 / 10 Pro-routed turns** (`23a7af8bb8`, `881d2911f6`, `1c8b14547c`, `aafbaaad2a`, `5888ec1cd4`, `2f480c3120`, `849535f08e`) had `tags_used=[]` (especially de-escalated `angry` turns where 105B avoids `<angry>`/`<shout>`), yet still called `bulbul:v4-pro`. Untagged beats now demote to packed `flash_continuation`.
+- **Additional Sarvam API telemetry (`warnings: []` on all):**
+  - **28 / 180 turns (`15.6%`) flagged `peak_clipping`**, including **`en-IN` Flash** (`695b146cb7`, `4479514d29`, `8e300989bd`, `ff83d9b998`, double-clip `7255f60d0c`: `20261227_af61abbf-a541-4439-98f9-01cfe881943e`, `20261227_d2274937-a1fa-4127-8999-9041c4b55450`, `20261227_4a980302-db29-45f2-849a-538be2790ab1`), **`hi-IN` Flash** (`614a6adafe`, `64b77140ec`, `08b35ab308`, `76edca92b9`, `77979e6a89`, `bdeb2efae6`, `27902c561c`, `2515b2704b`), and **`hi-IN` Pro `<happy>`** (`c77f298da4`: `20261228_7a99a106-56f7-47d9-b09c-55cb7452c7ec`; `175a068264`: `20261228_09bd8adc-cb53-460d-9b00-5eaa742cee14`).
+  - **Tail latency spikes:** `bulbul:v4-flash` **`1883.0 ms`** TTFA (`aab61c7df8`: `20261228_7fa150d9-665e-4d3b-bc48-e5b4853e18f6`, `perceived_ttfa=2418.0 ms`); `sarvam-105b` **`1631.4 ms`** (`378d018d7c`: `20261228_e3c0ade7-9fd3-4e0c-bc08-38759e6f2ea3`); `sarvam-prism` **`644.5 ms`** (`2a9bd00386`: `20261228_24caaf52-3ec9-44bf-ad92-9c666e92b44f`); and **`9 / 10` Pro turns** rescued via `emotion_score_rescue` (`noul` `0.087–0.431`) with only `5888ec1cd4` (`0.6957`) crossing `0.55`.
+
 
 
 

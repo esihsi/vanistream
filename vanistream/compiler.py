@@ -407,8 +407,6 @@ def compile_script(
 
     pieces = _balance_tags(pieces)
 
-    # Pack adjacent tiny sentences into a single beat when they stay well under limit
-    # and don't mix plain + high-variance tags.
     compiled: list[CompiledChunk] = []
     for idx, piece in enumerate(pieces):
         tags, unknown = extract_tags(piece)
@@ -426,6 +424,75 @@ def compile_script(
             )
         )
     return compiled
+
+
+def _merge_chunk_texts(left: str, right: str, common_emotion: str | None) -> str:
+    """Join two adjacent beat texts, collapsing redundant `</emo> <emo>` seams."""
+    if common_emotion:
+        close_tag = f"</{common_emotion}>"
+        open_tag = f"<{common_emotion}>"
+        if left.lower().endswith(close_tag) and right.lower().startswith(open_tag):
+            return f"{left[: -len(close_tag)].rstrip()} {right[len(open_tag) :].lstrip()}"
+    return f"{left} {right}"
+
+
+def pack_beats(beats: list[CompiledChunk], max_chars: int = 480) -> list[CompiledChunk]:
+    """Pack adjacent compatible continuation beats up to `max_chars`.
+
+    Eliminates per-sentence micro-request fan-out (which caused 3-17 TTS calls/turn
+    and premature LRU cache eviction in production) while preserving:
+      - Single-emotion isolation (distinct emotions never merge)
+      - Separation between plain, emotion-tagged, and sound-tagged beats
+      - Strict `<= max_chars` Bulbul request length limits
+    """
+    if len(beats) <= 1:
+        return list(beats)
+
+    def _sig(chunk: CompiledChunk) -> tuple[frozenset[str], frozenset[str]]:
+        emos = frozenset(t for t in chunk.tags if t in VALID_EMOTION_TAGS)
+        sounds = frozenset(t for t in chunk.tags if t in VALID_SOUND_TAGS)
+        return emos, sounds
+
+    packed: list[CompiledChunk] = []
+    for beat in beats:
+        if not packed:
+            packed.append(beat)
+            continue
+        prev = packed[-1]
+        prev_emos, prev_sounds = _sig(prev)
+        cur_emos, cur_sounds = _sig(beat)
+
+        same_untagged = (
+            not prev.tags
+            and not beat.tags
+            and not prev.unknown_tags
+            and not beat.unknown_tags
+        )
+        same_single_emo = (
+            len(prev_emos) == 1
+            and prev_emos == cur_emos
+            and not prev_sounds
+            and not cur_sounds
+            and not prev.unknown_tags
+            and not beat.unknown_tags
+        )
+        if same_untagged or same_single_emo:
+            common_emo = next(iter(prev_emos)) if same_single_emo else None
+            candidate = _merge_chunk_texts(prev.text, beat.text, common_emo)
+            if len(candidate) <= max_chars:
+                tags, unknown = extract_tags(candidate)
+                packed[-1] = CompiledChunk(
+                    text=candidate,
+                    tags=tags,
+                    unknown_tags=unknown,
+                    is_high_variance=any(t in HIGH_VARIANCE_TAGS for t in tags),
+                    is_opening_beat=prev.is_opening_beat,
+                    has_multi_emotion_shift=(sum(1 for t in tags if t in VALID_EMOTION_TAGS) >= 2),
+                    normalized_changes=prev.normalized_changes or beat.normalized_changes,
+                )
+                continue
+        packed.append(beat)
+    return packed
 
 
 EMOTION_SPAN_RE = re.compile(r"(<([a-zA-Z_]+)>.*?</\2>)", re.DOTALL | re.IGNORECASE)
@@ -536,7 +603,7 @@ def split_flash_and_pro_beats(
 
     raw_tail = beats[1:]
     if not isolate_emotions:
-        return flash_opener, raw_tail
+        return flash_opener, pack_beats(raw_tail, max_chars=max_pro_chars)
 
     pro_beats: list[CompiledChunk] = []
     for beat in raw_tail:
@@ -555,4 +622,4 @@ def split_flash_and_pro_beats(
                 )
         else:
             pro_beats.append(beat)
-    return flash_opener, pro_beats
+    return flash_opener, pack_beats(pro_beats, max_chars=max_pro_chars)

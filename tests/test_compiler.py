@@ -170,3 +170,33 @@ def test_split_sentences_supports_urdu_punctuation():
     assert parts[2].endswith("؟")
 
 
+def test_split_flash_and_pro_beats_packs_compatible_continuations():
+    # Adjacent untagged sentences pack up to max_pro_chars instead of firing 1 TTS call per sentence
+    many_plain = "पहला वाक्य है। दूसरा वाक्य छोटा है। तीसरा वाक्य भी छोटा है। चौथा वाक्य भी यहीं है।"
+    opener, beats = split_flash_and_pro_beats(many_plain, max_pro_chars=480)
+    assert opener.text == "पहला वाक्य है।"
+    assert len(beats) == 1
+    assert "दूसरा वाक्य" in beats[0].text and "चौथा वाक्य" in beats[0].text
+
+    # Same-emotion adjacent sentences merge cleanly while distinct emotions stay isolated
+    same_and_diff = (
+        "सुनो यार। "
+        "<whisper>धीरे बोलो।</whisper> "
+        "<whisper>कोई सुन लेगा।</whisper> "
+        "<angry>अब बस करो!</angry>"
+    )
+    opener2, beats2 = split_flash_and_pro_beats(same_and_diff, max_pro_chars=480)
+    assert opener2.text == "सुनो यार।"
+    assert len(beats2) == 2
+    assert beats2[0].text == "<whisper>धीरे बोलो। कोई सुन लेगा।</whisper>"
+    assert beats2[0].tags == ["whisper"]
+    assert beats2[1].text == "<angry>अब बस करो!</angry>"
+    assert beats2[1].tags == ["angry"]
+
+    # Packing still respects max_pro_chars ceiling
+    opener3, beats3 = split_flash_and_pro_beats(many_plain, max_pro_chars=55)
+    assert opener3.text == "पहला वाक्य है।"
+    assert len(beats3) >= 2
+    assert all(len(b.text) <= 55 for b in beats3)
+
+

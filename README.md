@@ -81,7 +81,7 @@ python scripts/export_feedback.py --out outputs/beta_feedback_report.md
 4. **Header-Level Observability & Barge-In (`vanistream/sarvam_client.py`)** — Uses `httpx.AsyncClient` directly to record exact byte-level TTFA, `x-tts-warnings`, and `request_id`, and aborts upstream HTTP streams immediately on user interruption (`POST /api/cancel/{turn_id}`).
 5. **Zero-LLM DSP Sanity Checks (`vanistream/dsp.py`)** — Pure `numpy` + stdlib `wave` checks duration-to-character ratios, RMS dBFS, clipping, and trailing silence in milliseconds, plus RMS-matched 45ms equal-power crossfading.
 
-## Verified Beta Field Findings (32 Findings · 10 Indian Languages · 335+ Live Calls)
+## Verified Beta Field Findings (33 Findings · 10 Indian Languages · 460+ Live Calls)
 
 Measured live across Dec 25–27, 2026 via `scripts/eval_suite.py`, `scripts/nobroker_conversation.py`, `scripts/multilang_probe.py`, `scripts/smoke_test.py`, the web studio, and the live Railway production deployment (`vanistream-production.up.railway.app`). Full reproducible `request_id`s, `x-tts-warnings`, and audio profiles live in [`docs/BETA_FEEDBACK_NOTES.md`](docs/BETA_FEEDBACK_NOTES.md).
 
@@ -144,6 +144,10 @@ Run across all **10 Indian languages** (`hi-IN, bn-IN, ta-IN, te-IN, kn-IN, ml-I
   - **59 TTS streams (`gaps=0ms` on 22/22 turns, `warn=[]` on 59/59):** Perceived TTFA (19 non-fallback) **`611 / 729 ms`** · Prism `81.3 / 158.5 ms` · 105B `329 / 403 ms` · Saaras v4 STT (`24` calls) `388 / 796 ms` · `11/54` uncached limited (`4` silent `0.0 dBFS` clips) · `3` empty-LLM fallbacks (2 cached at `1 ms`!).
 - **12-turn multilingual gauntlet + translation probe (`Dec 27, 10:21–10:36 UTC`, `hi → bn → en → Bhojpuri → Urdu → English-translate`):**
   - **43 TTS streams (`gaps=0ms` on 12/12, `warn=[]`):** First 7 turns hit `0/19` hard clips (`564 / 625 ms`) + clean Urdu (`11.52s`); next 4 exposed **`0/4` English-translation compliance** under Bengali history; `647d52a5f1` (`hist=0`, `0/7` clips, `17.36s` in `1.8s`) exposed Devanagari system-prompt priming causing fake translation.
+- **180-turn live Railway production telemetry (`Dec 28`, `10` unique users, `hi-IN`, `en-IN`, `bn-IN`, `ml-IN`):**
+  - **Perceived TTFA p50/p95:** **`669.8 / 991.7 ms`** · **Pro backend p50/p95:** **`206.3 / 450.4 ms`** · **`breaker: closed` (`0` trips)** · **`degraded_fallbacks: 0`** · **100% Pro runway positive (`+2481` to `+5350 ms`)**.
+  - **Optimizations shipped from telemetry:** `pack_beats()` in `vanistream/compiler.py` eliminates 3–17× per-sentence TTS fan-out (cutting cache churn from `557` lookups / `75` evictions), and `vanistream/orchestrator.py` demotes untagged continuation beats (`7/10` Pro-routed turns had `tags_used=[]`) to packed `flash_continuation`.
+  - **Also logged (`warn=[]`):** `28/180` (`15.6%`) `peak_clipping` anomalies (including `en-IN` Flash), `1883 ms` Flash TTFA spike (`aab61c7df8`), `1631 ms` 105B spike (`378d018d7c`), and `644.5 ms` Prism spike (`2a9bd00386`).
 - **55-turn live Railway production telemetry (`Dec 27`, `hi-IN`, `bn-IN`, `od-IN`, `pa-IN`, `126` `request_id`s):**
   - **Before → after region speedup:** Perceived TTFA **`1082.2 / 1708.1 ms` → `662.7 / 887.6 ms`** (−39% / −48%), Pro backend **`583.1 / 658.1 ms` → `302.4 / 391.5 ms`** (−48% / −41%), **`25/25` Pro turns** stayed positive-runway (`+1175–8295 ms`), **`breaker: closed` (`0` trips)**, **100% PII-redacted**. Caught `6` empty `105B` completions (incl. 3× `bn-IN` streak), `3` silent `peak_clipping` anomalies (incl. `hi-IN` `<whisper>` & 4th straight `bn-IN` Flash), `2` Flash spikes (`1115.8 ms` `pa-IN`, `1657.5 ms` `hi-IN`), and bimodal cold-TLS Prism (`+169–273 ms` → fixed via `keepalive_expiry=60.0`).
 - **Saaras v4 closed-loop check:** **`0 / 49`** spoken tag leaks (`22` matrix clips + `27` NoBroker clips); Hinglish real-estate terms (`Koramangala`, `Indiranagar`, `2BHK`, `₹35,000`, `₹1.5 lakh`, `5/1`, `KYC`, `UPI`, `EMI`, `NOC`) nailed (`1150 sq.ft` read digit-by-digit).
