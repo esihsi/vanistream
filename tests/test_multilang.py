@@ -388,3 +388,45 @@ def test_compose_two_beat_reply_softens_lock_when_language_not_explicit():
     asyncio.run(_run())
 
 
+async def test_reply_in_english_preserves_history_without_translation_hijack():
+    import json
+    import httpx
+    from vanistream.sarvam_client import SarvamClient, extract_target_languages
+
+    # Conversational language preference ("Reply in English") must NOT trigger translation mode
+    assert extract_target_languages("What is my name? Reply in English.") == []
+    assert extract_target_languages("Speak in Hindi please.") == []
+
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"opener": "Your name is Anshuman.", "beat2": "How can I help you today?"}'}}]},
+        )
+
+    client = SarvamClient(Settings(mode="live", sarvam_api_key="test"))
+    await client.aclose()
+    client._client = httpx.AsyncClient(
+        base_url="https://api.sarvam.ai",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        await client.compose_two_beat_reply(
+            user_text="What is my name? Reply in English.",
+            emotion="neutral",
+            language_code="hi-IN",
+            use_pro_tags=False,
+            history=[
+                {"role": "user", "content": "My name is Anshuman."},
+                {"role": "assistant", "content": "नमस्ते अंशुमन!"},
+            ],
+        )
+        msgs = captured[-1]["messages"]
+        assert any("My name is Anshuman." in m["content"] for m in msgs)
+        assert "Translate every non-English sentence" not in msgs[0]["content"]
+    finally:
+        await client.aclose()
+
+

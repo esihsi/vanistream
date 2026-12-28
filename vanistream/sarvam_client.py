@@ -268,7 +268,7 @@ _TRANSLATION_SCRIPT_MAP: dict[str, str] = {
 }
 _LANG_ALT = "|".join(f"(?:{p})" for _, p in _TRANSLATION_LANG_PATTERNS)
 _TRANS_VERB_RE = re.compile(
-    r"\b(?:translate|transfer|convert|explain|speak|reply|answer|write)\b"
+    r"\b(?:translate|transfer|convert|explain)\b"
     r"|अनुवाद|समझा|समझ|बोलिए|बोलना|बोलो|बताइए|बताओ|करना है|कीजिए|করতে|বলুন",
     re.IGNORECASE,
 )
@@ -281,7 +281,7 @@ _ONLY_CLAUSE_RE = re.compile(
     re.IGNORECASE,
 )
 _EN_TARGET_RE = re.compile(
-    r"(?:\b(?:translate|transfer|convert|explain|speak|reply|answer|write)\b|अनुवाद\s+करना\s+है|explain\s+करना\s+है|translate\s+करना\s+है)"
+    r"(?:\b(?:translate|transfer|convert|explain)\b|अनुवाद\s+करना\s+है|explain\s+करना\s+है|translate\s+करना\s+है)"
     r"\s*(?:it\s+|this\s+|these\s+|them\s+)?(?:into|in|to)?\s*(.+)",
     re.IGNORECASE,
 )
