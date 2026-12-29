@@ -567,3 +567,19 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   2. **Zero Devanagari priming outside `hi-IN` + `en-IN` Latin lock:** Scoped `_gender_prompt_rule()` and identity/boilerplate examples away from Devanagari whenever `canon_lang != "hi-IN"`, and added an explicit Latin-script lock for pinned `en-IN`.
   3. **Recency lock + history-free script-mismatch rescue retry:** When `language_explicitly_set=True`, the final user turn reinforces the active language/script, and if `105B` still outputs an off-target script (without an inline `"reply in X"` override), `compose_two_beat_reply()` retries once cleanly without script-polluted history before any TTS runs.
 - **Suggestion for Sarvam:** Honor system-level language switches across multi-turn history on `sarvam-105b-conversations` (or accept an explicit `response_language` API field) so code-switched voice agents don't inherit prior-turn script lock-in.
+
+---
+
+### Finding 35 — `sarvam-105b-conversations` hallucinates Bengali numeral `"85"` (`পঁচাশি`), contradicts itself in one reply & rejects user correction + mixed `en/bn` silent `clip=3` (`2026-12-29`)
+- **Context:** **6 consecutive live turns** (`03:52:45–03:55:26 UTC`, `hist=2→12`, `u_a85a7be6f3dc`, `breaker: closed`, `warn=[]` on 12/12 segments, `saaras:v4` auto-detected `bn-IN` in `418 ms` at `20261229_e8a121e6-0acd-487c-9848-1897a3575f1f`). In Bengali, **85 = `পঁচাশি` (*pôchashi*)** — nearly identical to Hindi `पचासी`.
+- **Reproducible failure progression across turns:**
+  - **`45d693f8ae` (`hi-IN` → `en + bn` translation):** Omitted `"85"` completely from the Bengali line and awkwardly transliterated `"अच्छा, पहला question आज का"` as `"'ভালো, প্রথম প্রশ্নটি আজকার।'"`.
+  - **`0bba7a6f25` (`hi-IN`):** Hallucinated **"एक्सी पंचाश"** (nonsense *eighty + fifty* blend) as Bengali for `85` (`20261229_302994a6-8105-4bad-b1d2-b9ee5ba4a831`).
+  - **`d0c82a0ae9` (`hi-IN`):** Doubled down on its prior turn's error: `"इसका उच्चारण 'एक्सी पंचाश' होता है।"` (`20261229_98d6f6e6-5c8f-4e32-8844-f5b605190a70`).
+  - **`ee62c3c172` (`bn-IN`):** **Self-contradicted inside a single reply** — opener used the **correct** word **`পঁচাশি`** (`20261229_d5d6e99e-c4aa-41c2-aa78-9cf246408130`), then `flash_continuation` immediately invented **`এশি পঁয়তাল্লিশ`** (*"eighty forty-five"*, `20261229_dd5532ee-230c-4818-a924-2fa152b32096`).
+  - **`9f9b8711f2` (`hi-IN`, `105B=507.4 ms`):** Reverted back to **"एक्सी पंचाश"** (`20261229_88034981-86fc-4888-95a8-165ec118f5ab`, perceived TTFA `829 ms`).
+  - **`80f3f2c72d` (`hi-IN`):** When the user explicitly corrected it (`"85 को बंगला में पचासी बोलते हैं"`), `105B` **confidently pushed back**: `"बांग्ला भाषा में पचासी को वास्तव में एक्सी पंचाश कहते हैं, पचासी नहीं।"` (`20261229_e9b9d915-979d-4346-9fae-5676bf6f4147`).
+- **Audio / DSP catch:** Mixed English + Bengali `bulbul:v4-flash` segment on **`45d693f8ae`** (`20261229_42b37f9f-d8c0-492f-9585-614e4cc493c3`, `17.84s`, `rms=-17.93 dB`) hit **`peak=0.0 dB`, `clip=3`, `warn=[]`** — caught cleanly by `client_-1dBTP`. Two more segments (`0bba7a6f25` opener `20261229_a984d984-410a-43c1-aa1a-ec8d858aa416`, `d0c82a0ae9` continuation `20261229_98d6f6e6-5c8f-4e32-8844-f5b605190a70`) limited to `-0.5` / `-0.9 dB` (`clip=0`).
+- **Runtime optimizations verified in the same log:** Every turn packed down to **exactly 2 TTS calls** (including the `17.84s` dual-language reply), disk cache served `flash_opener` in **`1 ms`** (`45d693f8ae` perceived TTFA **`510 ms`**), Prism stayed warm at **`113.1–135.2 ms`** on 6/6 turns, and perceived TTFA held **`510–591 ms`** on 5/6 turns.
+- **Suggestion for Sarvam:** Expand cross-lingual Indic numeral/vocabulary accuracy (`0–100` across `hi/bn/mr/gu/ta/te/kn/ml/pa/od`) in `sarvam-105b-conversations` post-training, and reduce self-reinforcing certainty when a user directly corrects a factual error in multi-turn chat.
+
