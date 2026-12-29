@@ -70,30 +70,35 @@ flowchart LR
 
 ## Quick Start
 
+**Prerequisite:** Python **3.11+** (`Dockerfile` uses `python:3.12-slim`).
+
 ```bash
 git clone https://github.com/esihsi/vanistream.git
 cd vanistream
-python3 -m venv .venv && source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate   # Windows: .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 cp .env.example .env
 ```
 
 ### 1. Run in Demo Mode (no API key required)
 ```bash
-uvicorn vanistream.server:app --reload
+uvicorn vanistream.server:app --reload   # keep --workers 1 (in-process L1 cache & cancel bus)
 ```
-Open `http://localhost:8000` — test **VaniStream (Hybrid)** vs **Raw Pro (Baseline)**, trigger **Simulate 429** to watch the circuit breaker degrade Pro → Flash mid-turn, hit **Barge-In / Cancel**, and preview the exported **Beta Feedback Report**.
+Open `http://localhost:8000` (check `http://localhost:8000/api/health` → `"mode": "mock"`):
+- **Chat tab:** pick any of 11 languages, type or hit **🎙 Speak**, click **Stop** mid-reply to cancel playback + upstream stream, or click **New Chat** to reset session memory.
+- **Developer tab:** inspect the live **Gantt latency waterfall**, `ws_binary` / TTFA logs, **Refresh**, **Copy**, **Export .md**, and **Export .json**.
+- **Circuit-breaker test (CLI):** run `curl -X POST http://localhost:8000/api/simulate/429` to trip the Pro breaker and watch turns degrade cleanly to Flash.
 
 ### 2. Run the Hour-1 Live Smoke Test (requires `SARVAM_API_KEY`)
-Before committing to your speaker pairs, verify `/stream` availability, real TTFA, `x-tts-warnings`, and the **Flash → Pro voice-identity seam**:
+Before committing to your speaker pairs, verify `/stream` availability, real TTFA, `x-tts-warnings`, and the **Flash → Pro voice-identity seam** (reads `SARVAM_API_KEY` from `.env` or your shell environment):
 ```bash
-export SARVAM_API_KEY="your_indus_key"
+export SARVAM_API_KEY="your_indus_key"   # optional if already set in .env
 python scripts/smoke_test.py --speaker aparna_hi_customer --language hi-IN
 ```
 Listen to `outputs/smoke/ab_flash_to_pro_seam.wav` to verify whether Flash and Pro sound like the same speaker.
 
 ### 3. Launch Live Mode & Export Beta Feedback
-Add `SARVAM_API_KEY=...` to `.env` (never commit `.env`!), restart `uvicorn vanistream.server:app --reload`, run your test turns, then export a reproducible report for Sarvam's feedback form:
+Add `SARVAM_API_KEY` to `.env` (never commit `.env`!), restart `uvicorn vanistream.server:app --reload`, run your test turns, then export a reproducible report for Sarvam's feedback form:
 ```bash
 python scripts/export_feedback.py --out outputs/beta_feedback_report.md
 ```
@@ -103,9 +108,9 @@ python scripts/export_feedback.py --out outputs/beta_feedback_report.md
 ## Production Hardening Built In
 
 1. **Deterministic-First Indic Compiler (`vanistream/compiler.py`)** — Fixes `enable_preprocessing` being a no-op on Pro: expands dates (`3/11` → `3 November`), INR amounts (`₹1,250` → `1250 rupees`), swaps cached Indian place names into native script (`Varanasi` → `वाराणसी`), splits on Indic danda (`।`) under 480 chars, and validates `codec` + `sample_rate` (rejects invalid `opus` rates like `22050 Hz`).
-2. **Content-Addressable Audio Cache (`vanistream/cache.py`)** — Fixes `enable_cached_responses` being a no-op on Pro using SHA-256 keys over `(model, speaker, language_code, text, pace, pitch, loudness, codec, sample_rate, dict_id)`.
-3. **429/503 Circuit Breaker (`vanistream/circuit_breaker.py`)** — Honors `Retry-After` headers and degrades traffic from Pro to Flash automatically until cooldown expires.
-4. **Header-Level Observability & Barge-In (`vanistream/sarvam_client.py`)** — Uses `httpx.AsyncClient` directly to record exact byte-level TTFA, `x-tts-warnings`, and `request_id`, and aborts upstream HTTP streams immediately on user interruption (`POST /api/cancel/{turn_id}`).
+2. **2-Tier Content-Addressable Audio Cache (`vanistream/cache.py`)** — Fixes `enable_cached_responses` being a no-op on Pro using SHA-256 keys over `(model, speaker, language_code, text, backend, codec, sample_rate, dict_id, version)` with L1 RAM LRU + L2 disk storage, single-flight dedup, acoustic sidecar caching, and Flash clause stitching.
+3. **Windowed + Keyed 429/503 Circuit Breakers (`vanistream/circuit_breaker.py`)** — Rolling-window breakers with exponential backoff + jitter guarding STT, LLM, global Pro, and per-`(model, lang)` segments.
+4. **Header-Level Observability & Barge-In (`vanistream/sarvam_client.py`)** — Uses `httpx.AsyncClient` directly to record exact byte-level TTFA, `x-tts-warnings`, and `request_id`, and aborts upstream HTTP streams immediately via in-band WS `{"type": "cancel"}` or `POST /api/cancel/{turn_id}`.
 5. **Zero-LLM DSP Sanity Checks (`vanistream/dsp.py`)** — Pure `numpy` + stdlib `wave` checks duration-to-character ratios, RMS dBFS, clipping, and trailing silence in milliseconds, plus RMS-matched 45ms equal-power crossfading.
 
 ## Verified Beta Field Findings (37 Findings · 10 Indian Languages · 550+ Live Calls)
@@ -196,33 +201,38 @@ The container runs as a non-root user, mounts `/data/vanistream_cache` persisten
 
 | Control | Default | Purpose |
 |---|---|---|
-| `VANISTREAM_API_TOKEN` | _(unset)_ | Optional constant-time Bearer auth for all `/api/*` & `/metrics` routes |
-| `VANISTREAM_RATE_LIMIT_RPM` | `60` | Per-IP sliding-window limit on `/api/synthesize/stream` and `/api/transcribe` |
+| `VANISTREAM_API_TOKEN` | _(unset)_ | Optional constant-time Bearer auth for `/api/*`, `/ws/turn`, & `/metrics` routes |
+| `VANISTREAM_SESSION_SECRET` | _(unset)_ | HMAC-SHA256 secret for signed `vs_uid` identity cookies |
+| `VANISTREAM_RATE_LIMIT_RPM` | `60` | Per-user/IP O(1) LRU sliding-window limit on `/ws/turn`, `/api/synthesize/stream`, and `/api/transcribe` |
+| `VANISTREAM_TRUST_PROXY` | `false` | Trust `X-Forwarded-For` / `X-Forwarded-Proto` behind Railway/Nginx/Cloudflare |
 | `VANISTREAM_MAX_UPLOAD_BYTES` | `10485760` (10 MB) | Caps audio uploads (`HTTP 413`) to prevent memory exhaustion |
 | `VANISTREAM_MAX_PARALLEL_PRO` | `3` | Per-turn concurrency semaphore preventing `429` storms on multi-emotion scripts |
+| `VANISTREAM_CACHE_MEM_MAX_ENTRIES` / `BYTES` | `64` / `16 MB` | Hot L1 RAM LRU tier in front of L2 disk cache |
 | `VANISTREAM_CACHE_MAX_ENTRIES` / `BYTES` | `500` / `256 MB` | Bounded LRU disk eviction so cache never fills the volume |
 | `VANISTREAM_TELEMETRY_MAX_MEMORY` | `2000` | Bounded in-memory telemetry window while keeping JSONL append log |
 | `VANISTREAM_REDACT_PII_TELEMETRY` | `false` | SHA-256 redacts `user_text` before persisting telemetry |
+| `VANISTREAM_PREWARM_PHRASES` | `false` | Opt-in startup pre-warming for localized Flash fallback/ack phrases |
 | `VANISTREAM_CORS_ORIGINS` | _(empty)_ | Comma-separated allowlist for cross-origin browser clients |
 
 ### Observability & Incident Playbook
 
 | Endpoint | Role |
 |---|---|
-| `GET /api/health` | Liveness probe (version, mode, active turns, limits, cache & breaker state) |
+| `GET /api/health` | Liveness probe (version, mode, active turns, limits, cache & all 4 breaker states) |
 | `GET /api/ready` | Readiness probe (`200` when writable/configured; flags `degraded: true` when Pro breaker opens) |
 | `GET /metrics` | Prometheus text metrics (`vanistream_turns_total`, `vanistream_perceived_ttfa_ms`, `vanistream_breaker_state`, `vanistream_cache_*`, `vanistream_warnings_total`, `vanistream_anomalies_total`) |
 | `GET /api/feedback.md` | One-click Markdown beta report with reproducible `request_id`s & anomalies |
+| `GET /api/bug-report.json` | Machine-readable bug bundle exported by the Developer tab |
 
 * **If `vanistream_breaker_state == 2` (open):** Traffic automatically degrades to `bulbul:v4-flash` so users never hear dead air; check upstream `429`/`503` quota and `Retry-After` headers.
 * **If `vanistream_anomalies_total` spikes:** Run `python scripts/export_feedback.py` and inspect `peak_clipping` / `too_fast_possible_word_drop` rows with their `request_id`s.
-* **Reverse proxy note (Nginx/Cloudflare):** Disable response buffering for SSE (`/api/synthesize/stream` already sends `X-Accel-Buffering: no`).
+* **Reverse proxy note (Nginx/Cloudflare):** Disable response buffering for SSE (`/api/synthesize/stream` already sends `X-Accel-Buffering: no`) and allow WebSocket upgrades for `/ws/turn`.
 * **Tag-aware loudness curve:** `match_rms_and_crossfade()` preserves acting contrast (`whisper=-22 dBFS`, `sad=-19.5 dBFS`, `neutral=-17 dBFS`, `angry=-15.5 dBFS`, `shout=-15 dBFS`) instead of boosting whispers up to neutral speech loudness.
 
 ## Running Tests & Live Evaluation Suite
 
 ```bash
-# Offline unit + integration tests (no API key needed)
+# Offline unit + integration tests (101 tests, no API key needed)
 pytest -v
 
 # Full Sarvam-engineer-grade evaluation suite (dry-run / quick / standard / full)
@@ -230,6 +240,10 @@ python scripts/eval_suite.py --dry-run --mode quick
 python scripts/eval_suite.py --mode quick --speakers aparna_hi_customer
 python scripts/eval_suite.py --mode standard --speakers aparna_hi_customer --save-audio
 python scripts/eval_suite.py --mode full --speakers aparna_hi_customer,mukul_hi_suspense --languages hi-IN
+
+# 10-Indian-language cross-lingual matrix probe
+python scripts/multilang_probe.py --dry-run
+python scripts/multilang_probe.py --speaker aparna_hi_customer
 
 # Multi-mood 8-turn NoBroker conversation runner (full logs, JSONL traces, stitched WAVs)
 python scripts/nobroker_conversation.py --dry-run --mode quick
@@ -248,23 +262,27 @@ python scripts/llm_eval.py --languages hi-IN,bn-IN,en-IN,ta-IN --trials 2
 vanistream/
 ├── vanistream/
 │   ├── config.py           # Environment-driven configuration
-│   ├── compiler.py         # Deterministic Indic pre-TTS normalizer & chunker
-│   ├── cache.py            # SHA-256 content-addressable audio cache
-│   ├── circuit_breaker.py  # 429/503 Retry-After circuit breaker
-│   ├── dsp.py              # Acoustic sanity checks + RMS crossfade stitcher
-│   ├── telemetry.py        # JSONL metrics + Markdown feedback exporter
+│   ├── languages.py        # 10 Indic languages + en-IN specs, script detection & fallbacks
+│   ├── compiler.py         # Deterministic Indic pre-TTS normalizer, pack_beats() & tag linter
+│   ├── cache.py            # 2-tier L1 RAM + L2 disk SHA-256 cache & acoustic sidecar
+│   ├── circuit_breaker.py  # Windowed + keyed 429/503 circuit breakers (backoff + jitter)
+│   ├── dsp.py              # Zero-LLM DSP checks, -1.0 dBTP limiter & 45ms crossfade stitcher
+│   ├── security.py         # Bearer auth, HMAC cookies, O(1) LRU rate limiter
+│   ├── telemetry.py        # PII-redacted JSONL metrics + Markdown feedback exporter
 │   ├── sarvam_client.py    # Async Sarvam client (4 APIs) + Mock simulator
-│   ├── orchestrator.py     # Hybrid Flash->Pro runtime & barge-in registry
-│   └── server.py           # FastAPI SSE server
+│   ├── orchestrator.py     # Parallel Prism+105B runtime, Flash runway & CancellationBus
+│   └── server.py           # FastAPI WebSocket (/ws/turn ws_binary) + SSE server
 ├── scripts/
 │   ├── eval_suite.py       # 5-suite live & dry-run eval harness + report
+│   ├── llm_eval.py         # 105B multi-turn, JSON A/B, lang-switch & numeral evals
+│   ├── multilang_probe.py  # 10-Indian-language Bulbul v4 probe
 │   ├── nobroker_conversation.py # Multi-mood NoBroker call runner + full beta logs
 │   ├── smoke_test.py       # Hour-1 /stream + TTFA + seam verifier
 │   ├── emotion_probe.py    # Emotion isolation vs stacking probe
 │   ├── diagnose_loudness.py # Windowed RMS drift profiler
 │   └── export_feedback.py  # CLI beta feedback Markdown generator
-├── web/index.html          # Single-file waterfall studio UI
-└── tests/                  # Unit + async integration tests
+├── web/index.html          # Minimal Chat + Developer waterfall studio UI
+└── tests/                  # 101 offline unit + async integration tests
 ```
 
 ## License
