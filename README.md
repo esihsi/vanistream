@@ -26,20 +26,35 @@ Built for the **Sarvam Year-End Hackathon — Beta Testers Track**.
 
 ```mermaid
 flowchart LR
-    U["User Voice / Text"] --> STT["Saaras v4\n(codemix STT)"]
-    STT --> P["Sarvam Prism\n(~45ms Routing)"]
-    P -->|"P(acting) < 0.55"| F_ONLY["Bulbul v4 Flash\n(Fast Turn)"]
-    P -->|"P(acting) >= 0.55"| LLM["Sarvam 105B\n(2-Beat Composer)"]
-    LLM --> CMP["Indic Pre-TTS Compiler\n(Dates, INR, Entities, <=480ch)"]
-    CMP -->|"Beat 1 (no tags)"| CACHE["Content-Addressable\nSHA-256 Audio Cache"]
-    CACHE --> FLASH["Bulbul v4 Flash\n(Immediate Runway)"]
-    CMP -->|"Beat 2+ (tagged)"| CB{"429/503\nCircuit Breaker"}
-    CB -->|Closed| PRO["Bulbul v4 Pro\n(/stream -> REST fallback)"]
-    CB -->|Open| FLASH_FB["Flash Fallback\n(Zero Dead Air)"]
-    FLASH --> DSP["DSP Sanity + RMS\n45ms Crossfade"]
-    PRO --> DSP
-    DSP --> OUT["Web Audio Playback\n+ Barge-In Cancel"]
-    PRO --> TEL["Telemetry JSONL\n+ Beta Feedback .md"]
+    UV["User Voice"] --> SB{"stt_breaker"}
+    SB -->|Closed| STT["Saaras v4\n(codemix STT)"]
+    UT["User Text"] --> ORCH["Turn Task\n(CancellationBus)"]
+    STT --> ORCH
+
+    ORCH -->|"parallel"| P["Sarvam Prism\n(~71-135ms: noul >= 0.55\nOR score >= 1.2)"]
+    ORCH -->|"parallel"| LB{"llm_breaker"}
+    LB -->|Closed| LLM["Sarvam 105B\n(2-Beat Composer)"]
+    LB -->|"Open / Empty"| FB["Localized Flash\nFallback"]
+
+    P --> CMP["Indic Pre-TTS Compiler\n(Dates, INR, Entities,\nflatten tags, <=480ch)"]
+    LLM --> CMP
+    FB --> CMP
+
+    CMP -->|"Opener + Untagged Beats\n(demoted to Flash)"| CACHE["2-Tier SHA-256 Cache\n(L1 RAM + L2 Disk +\nSingle-Flight + Clause Stitch)"]
+    CMP -->|"Tagged Beats\n(<=3 parallel)"| CB{"Global + Segment\nBreakers (429/503)"}
+    CB -->|Closed| PRO["Pro Path\n(/stream -> REST)"]
+    CB -->|"Open / Err"| FLASH_FB["Flash Fallback"]
+    PRO --> CACHE
+    FLASH_FB --> CACHE
+
+    CACHE -->|"miss"| TTS["Bulbul v4 Flash / Pro"]
+    CACHE -->|"hit"| LIM["Off-Loop -1.0 dBTP Limiter\n(PCM16 / WAV Playback)"]
+    CACHE -->|"hit"| DSP["Raw analyze_wav Sidecar +\n45ms Stitched Crossfade"]
+    TTS --> LIM
+    TTS --> DSP
+    LIM --> OUT["/ws/turn ws_binary\n(SSE fallback)\n+ Adaptive Jitter Buffer"]
+    DSP --> TEL["All-Turn Telemetry JSONL\n(PII-redacted) + .md"]
+    OUT -.->|"WS cancel / POST cancel"| ORCH
 ```
 
 ## Sarvam Products Used (4 / 3 Leaderboard Cap)
