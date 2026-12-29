@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import re
 import time
 import uuid
@@ -321,7 +322,7 @@ class VaniStreamOrchestrator:
                     speaker=self.settings.flash_speaker,
                     language_code=lang,
                 )
-                if await self.cache.aget(spec) is not None:
+                if await self.cache.aget(spec, count_miss=False) is not None:
                     continue
                 try:
                     await self._synthesize_with_cache(
@@ -381,7 +382,7 @@ class VaniStreamOrchestrator:
                     c_spec = self._cache_spec(
                         text=clause, model=model, speaker=speaker, language_code=language_code
                     )
-                    c_audio = await self.cache.aget(c_spec)
+                    c_audio = await self.cache.aget(c_spec, count_miss=False)
                     if c_audio is None:
                         all_hit = False
                         break
@@ -414,7 +415,7 @@ class VaniStreamOrchestrator:
         try:
             async with lock:
                 # Re-check after acquiring single-flight lock so concurrent identical turns reuse audio.
-                cached = await self.cache.aget(spec)
+                cached = await self.cache.aget(spec, count_miss=False)
                 if cached is not None:
                     return (
                         TTSResult(
@@ -550,6 +551,75 @@ class VaniStreamOrchestrator:
         emit({"event": "turn_started", "turn_id": turn_id, "user_id": req.user_id, "mode": req.mode,
               "live_api": cfg.is_live, "breaker": self.breaker.snapshot().state})
         try:
+            prefer_pro_stream = cfg.pro_transport in ("auto", "stream")
+
+            def start(text: str, pro: bool):
+                """Start synthesis; raw PCM lands in a queue and DSP limiting runs off-loop."""
+                feed: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+                wav = WavPCMStream()
+                pending = bytearray()
+                first_audio: list[float] = []
+
+                def flush() -> None:
+                    if pending:
+                        feed.put_nowait({"raw_pcm": bytes(pending),
+                                         "sample_rate": wav.sample_rate, "channels": wav.channels})
+                        pending.clear()
+
+                def on_chunk(data: bytes) -> None:
+                    pending.extend(wav.feed(data))
+                    # Batch to about 100 ms so SSE/WS isn't flooded with tiny frames.
+                    if pending and len(pending) >= wav.sample_rate * wav.channels // 5:
+                        if not first_audio:
+                            first_audio.append(elapsed())
+                        flush()
+
+                async def job():
+                    async def _call():
+                        return await self._synthesize_with_cache(
+                            text=text, model=cfg.pro_model if pro else cfg.flash_model,
+                            speaker=pro_speaker if pro else flash_speaker, language_code=lang,
+                            prefer_stream=prefer_pro_stream if pro else True,
+                            timeout_sec=remaining_sec(),
+                            on_chunk=on_chunk if cfg.audio_codec == "wav" else None)
+
+                    if pro:
+                        async with self._pro_sem:
+                            res, cached = await _call()
+                    else:
+                        res, cached = await _call()
+                    if pending and not first_audio:
+                        first_audio.append(elapsed())
+                    flush()
+                    return res, cached, first_audio[0] if first_audio else elapsed()
+
+                task = asyncio.create_task(job())
+                task.add_done_callback(lambda _: feed.put_nowait(None))
+                tasks.append(task)
+                return task, feed
+
+            async def _emit_audio_chunk(
+                *, index: int, seg_name: str, seg_model: str, target_emo: str, part: dict[str, Any]
+            ) -> None:
+                safe_pcm = await asyncio.to_thread(
+                    soft_limit_pcm16_bytes, part["raw_pcm"], ceiling=0.891
+                )
+                payload_chunk: dict[str, Any] = {
+                    "event": "audio_chunk",
+                    "turn_id": turn_id,
+                    "index": index,
+                    "segment": seg_name,
+                    "model": seg_model,
+                    "target_emotion": target_emo,
+                    "sample_rate": part["sample_rate"],
+                    "channels": part["channels"],
+                }
+                if req.binary_chunks:
+                    payload_chunk["pcm_bytes"] = safe_pcm
+                else:
+                    payload_chunk["pcm_b64"] = base64.b64encode(safe_pcm).decode("ascii")
+                emit(payload_chunk)
+
             # P0.1: Run Prism and 105B in parallel (zero sequential Prism RTT before LLM start).
             # Neutral prompt framing avoids <angry>/<shout> mirroring; tags are stripped if Prism routes Flash.
             global_open = self.breaker.snapshot().state == "open"
@@ -585,6 +655,85 @@ class VaniStreamOrchestrator:
                     tasks.append(llm_task)
                 else:
                     llm_circuit_blocked = True
+
+            async def _collect_llm() -> str:
+                nonlocal llm_probe_settled
+                assert llm_task is not None
+                try:
+                    opener, beat2, rec.llm_latency_ms = await llm_task
+                    self.llm_breaker.record_success()
+                    llm_probe_settled = True
+                    rec.llm_attempts = int(getattr(self.client, "last_llm_attempts", 0) or 0)
+                    return f"{opener} {beat2}".strip()
+                except (SarvamAPIError, httpx.HTTPError) as exc:
+                    status = getattr(exc, "status_code", None)
+                    retry_after = getattr(exc, "retry_after_sec", None)
+                    self.llm_breaker.record_failure(status, retry_after)
+                    llm_probe_settled = True
+                    rec.degraded_reason = rec.degraded_reason or f"llm_fallback_{status or 'network'}"
+                    emit({
+                        "event": "warning",
+                        "stage": "llm",
+                        "message": f"Sarvam 105B error ({status or 'network'}); speaking safe Flash fallback ({lang}).",
+                    })
+                    return ""
+
+            # If 105B finishes before a slow/cold Prism spike, launch & stream the untagged
+            # Flash opener immediately instead of waiting on Prism in silence.
+            early_llm_done = False
+            early_raw = ""
+            early_opener_text = ""
+            early_opener_job = None
+            early_opener_sent = 0
+            early_opener_done = False
+            if req.mode == "vanistream" and llm_task is not None:
+                done_first, _ = await asyncio.wait(
+                    {prism_task, llm_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if llm_task in done_first and prism_task not in done_first:
+                    early_raw = await _collect_llm()
+                    early_llm_done = True
+                    if early_raw:
+                        e_opener, e_beats = split_flash_and_pro_beats(
+                            early_raw, language_code=lang, max_pro_chars=cfg.max_pro_chunk_chars
+                        )
+                        e_full = compile_script(
+                            early_raw, language_code=lang, max_chars=cfg.max_pro_chunk_chars
+                        )
+                        if (
+                            e_opener.text
+                            and e_beats
+                            and e_full
+                            and not e_full[0].tags
+                            and not _HOSTILE_TAG_RE.search(e_opener.text)
+                        ):
+                            early_opener_text = e_opener.text
+                            early_opener_job = start(early_opener_text, False)
+                            _, early_feed = early_opener_job
+                            while not prism_task.done() and not early_opener_done:
+                                get_task = asyncio.create_task(early_feed.get())
+                                wait_done, _ = await asyncio.wait(
+                                    {prism_task, get_task}, return_when=asyncio.FIRST_COMPLETED
+                                )
+                                if get_task in wait_done:
+                                    part = get_task.result()
+                                    if part is None:
+                                        early_opener_done = True
+                                    else:
+                                        if not rec.perceived_ttfa_ms:
+                                            rec.perceived_ttfa_ms = round(elapsed(), 1)
+                                        early_opener_sent += 1
+                                        await _emit_audio_chunk(
+                                            index=0,
+                                            seg_name="flash_opener",
+                                            seg_model=cfg.flash_model,
+                                            target_emo="neutral",
+                                            part=part,
+                                        )
+                                else:
+                                    get_task.cancel()
+                                    with contextlib.suppress(asyncio.CancelledError):
+                                        await get_task
 
             try:
                 prism = await prism_task
@@ -647,25 +796,7 @@ class VaniStreamOrchestrator:
                     "message": f"Sarvam 105B breaker open; speaking safe Flash fallback ({lang}).",
                 })
             else:
-                assert llm_task is not None
-                try:
-                    opener, beat2, rec.llm_latency_ms = await llm_task
-                    self.llm_breaker.record_success()
-                    llm_probe_settled = True
-                    rec.llm_attempts = int(getattr(self.client, "last_llm_attempts", 0) or 0)
-                    raw = f"{opener} {beat2}".strip()
-                except (SarvamAPIError, httpx.HTTPError) as exc:
-                    status = getattr(exc, "status_code", None)
-                    retry_after = getattr(exc, "retry_after_sec", None)
-                    self.llm_breaker.record_failure(status, retry_after)
-                    llm_probe_settled = True
-                    raw = ""
-                    rec.degraded_reason = rec.degraded_reason or f"llm_fallback_{status or 'network'}"
-                    emit({
-                        "event": "warning",
-                        "stage": "llm",
-                        "message": f"Sarvam 105B error ({status or 'network'}); speaking safe Flash fallback ({lang}).",
-                    })
+                raw = early_raw if early_llm_done else await _collect_llm()
                 if raw and prism.emotion in ("angry", "fear"):
                     raw = _HOSTILE_TAG_RE.sub("", raw).strip()
 
@@ -710,12 +841,13 @@ class VaniStreamOrchestrator:
             limit = cfg.max_pro_chunk_chars
             opener_chunk, beats = split_flash_and_pro_beats(raw, language_code=lang, max_pro_chars=limit)
             full = compile_script(raw, language_code=lang, max_chars=limit)
-            rec.tags_used, unknown = extract_tags(raw)
+            raw_tags, unknown = extract_tags(raw)
             nested_conflicts = detect_nested_emotion_conflicts(raw)
 
             sanitized_winners: list[str] = []
             demoted_to_flash = 0
             plan: list[tuple[str, str, bool]] = []
+            actual_opener_text = opener_chunk.text if use_pro else strip_tags(opener_chunk.text)
 
             def _push_flash_cont(piece: str) -> None:
                 if not piece:
@@ -739,12 +871,27 @@ class VaniStreamOrchestrator:
                         packed.append(chunk.text)
                 plan = [("pro_full", text, True) for text in packed]
             else:
-                if opener_chunk.text:
-                    opener_text = opener_chunk.text if use_pro else strip_tags(opener_chunk.text)
-                    if opener_text:
-                        plan.append(("flash_opener", opener_text, False))
+                # Preserve sole acted beat in Sentence 1 when Pro is selected and tail beats are untagged (f211f88e21).
+                promote_opener_to_pro = False
+                promoted_opener_text = ""
+                if use_pro and len(full) >= 2 and full[0].tags and all(not b.tags for b in beats):
+                    cand = full[0].text
+                    if req.sanitize_tags:
+                        cand, win = flatten_conflicting_emotions(cand)
+                        if win:
+                            sanitized_winners.append(win)
+                    if extract_tags(cand)[0]:
+                        promote_opener_to_pro = True
+                        promoted_opener_text = cand
+                        actual_opener_text = ""
+
+                if not promote_opener_to_pro and actual_opener_text:
+                    plan.append(("flash_opener", actual_opener_text, False))
+
                 if use_pro:
                     prepared: list[tuple[str, bool]] = []
+                    if promote_opener_to_pro:
+                        prepared.append((promoted_opener_text, True))
                     for beat in beats:
                         beat_text = beat.text
                         if req.sanitize_tags:
@@ -772,107 +919,74 @@ class VaniStreamOrchestrator:
                     for beat in beats:
                         _push_flash_cont(strip_tags(beat.text))
 
+            # Record only tags actually synthesized on Pro (never speculative tags stripped for Flash).
+            sent_tags: list[str] = []
+            for _, seg_text, seg_is_pro in plan:
+                if seg_is_pro:
+                    seg_t, _ = extract_tags(seg_text)
+                    for t in seg_t:
+                        if t not in sent_tags:
+                            sent_tags.append(t)
+            rec.tags_used = sent_tags
+
             pro_beat_count = sum(1 for _, _, is_p in plan if is_p)
             emit({"event": "script_compiled", "turn_id": turn_id,
                   "llm_latency_ms": rec.llm_latency_ms, "llm_attempts": rec.llm_attempts,
                   "parallel_prism": not req.direct_script,
                   "full_text": raw,
-                  "flash_opener": opener_chunk.text if use_pro else strip_tags(opener_chunk.text),
+                  "flash_opener": actual_opener_text,
                   "pro_beats": [t for _, t, is_p in plan if is_p],
                   "demoted_to_flash": demoted_to_flash,
                   "normalizations": full[0].normalized_changes if full else [],
-                  "tags": rec.tags_used, "unknown_tags": unknown,
+                  "tags": rec.tags_used, "raw_tags": raw_tags, "unknown_tags": unknown,
                   "nested_tag_conflicts": nested_conflicts,
                   "sanitized_to": sanitized_winners})
 
-            prefer_pro_stream = cfg.pro_transport in ("auto", "stream")
-
-            def start(text: str, pro: bool):
-                """Start synthesis; raw PCM lands in a queue and DSP limiting runs off-loop."""
-                feed: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-                wav = WavPCMStream()
-                pending = bytearray()
-                first_audio: list[float] = []
-
-                def flush() -> None:
-                    if pending:
-                        feed.put_nowait({"raw_pcm": bytes(pending),
-                                         "sample_rate": wav.sample_rate, "channels": wav.channels})
-                        pending.clear()
-
-                def on_chunk(data: bytes) -> None:
-                    pending.extend(wav.feed(data))
-                    # Batch to about 100 ms so SSE/WS isn't flooded with tiny frames.
-                    if pending and len(pending) >= wav.sample_rate * wav.channels // 5:
-                        if not first_audio:
-                            first_audio.append(elapsed())
-                        flush()
-
-                async def job():
-                    async def _call():
-                        return await self._synthesize_with_cache(
-                            text=text, model=cfg.pro_model if pro else cfg.flash_model,
-                            speaker=pro_speaker if pro else flash_speaker, language_code=lang,
-                            prefer_stream=prefer_pro_stream if pro else True,
-                            timeout_sec=remaining_sec(),
-                            on_chunk=on_chunk if cfg.audio_codec == "wav" else None)
-
-                    if pro:
-                        async with self._pro_sem:
-                            res, cached = await _call()
-                    else:
-                        res, cached = await _call()
-                    if pending and not first_audio:
-                        first_audio.append(elapsed())
-                    flush()
-                    return res, cached, first_audio[0] if first_audio else elapsed()
-
-                task = asyncio.create_task(job())
-                task.add_done_callback(lambda _: feed.put_nowait(None))
-                tasks.append(task)
-                return task, feed
-
             # Everything starts now, in parallel; audio is relayed in speaking order.
-            jobs = [start(text, pro) for _, text, pro in plan]
+            jobs = [
+                (
+                    early_opener_job
+                    if (idx == 0 and early_opener_job is not None and name == "flash_opener" and text == early_opener_text)
+                    else start(text, pro)
+                )
+                for idx, (name, text, pro) in enumerate(plan)
+            ]
             stitched: bytes | None = None
             opener_ready: float | None = None
             opener_ms = 0.0
             for index, ((name, text, pro), job) in enumerate(zip(plan, jobs)):
-                sent = 0
+                reused_early = (
+                    index == 0
+                    and early_opener_job is not None
+                    and job is early_opener_job
+                )
+                sent = early_opener_sent if reused_early else 0
 
-                async def relay(running):
+                async def relay(running, *, pre_done: bool = False):
                     nonlocal sent
                     task, feed = running
                     target_emo = dominant_emotion(text)
                     seg_model = cfg.pro_model if pro else cfg.flash_model
-                    while (part := await feed.get()) is not None:
-                        if not rec.perceived_ttfa_ms:
-                            rec.perceived_ttfa_ms = round(elapsed(), 1)
-                        sent += 1
-                        safe_pcm = await asyncio.to_thread(
-                            soft_limit_pcm16_bytes, part["raw_pcm"], ceiling=0.891
-                        )
-                        payload_chunk: dict[str, Any] = {
-                            "event": "audio_chunk",
-                            "turn_id": turn_id,
-                            "index": index,
-                            "segment": name,
-                            "model": seg_model,
-                            "target_emotion": target_emo,
-                            "sample_rate": part["sample_rate"],
-                            "channels": part["channels"],
-                        }
-                        if req.binary_chunks:
-                            payload_chunk["pcm_bytes"] = safe_pcm
-                        else:
-                            payload_chunk["pcm_b64"] = base64.b64encode(safe_pcm).decode("ascii")
-                        emit(payload_chunk)
+                    if not pre_done:
+                        while (part := await feed.get()) is not None:
+                            if not rec.perceived_ttfa_ms:
+                                rec.perceived_ttfa_ms = round(elapsed(), 1)
+                            sent += 1
+                            await _emit_audio_chunk(
+                                index=index,
+                                seg_name=name,
+                                seg_model=seg_model,
+                                target_emo=target_emo,
+                                part=part,
+                            )
                     return await task
 
                 try:
                     degraded = None
                     try:
-                        res, cached, ready = await relay(job)
+                        res, cached, ready = await relay(
+                            job, pre_done=(early_opener_done if reused_early else False)
+                        )
                         if pro and not cached:
                             self.breaker.record_success()
                             self.segment_breakers.record_success(seg_key)

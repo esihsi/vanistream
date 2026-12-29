@@ -217,36 +217,40 @@ class AudioCache:
         self.mem_hits += 1
         return data
 
-    def get(self, spec: CacheKeySpec) -> bytes | None:
+    def get(self, spec: CacheKeySpec, *, count_miss: bool = True) -> bytes | None:
         key = spec.digest()
         hot = self._check_mem(key)
         if hot is not None:
             return hot
         entry = self._index.get(key)
         if entry is None:
-            self.misses += 1
+            if count_miss:
+                self.misses += 1
             return None
         path, _size, inserted_at = entry
         if self.ttl_sec > 0 and (self._clock() - inserted_at) >= self.ttl_sec:
             self._remove_entry(key, unlink_file=True, count_eviction=True)
-            self.misses += 1
+            if count_miss:
+                self.misses += 1
             return None
         try:
             data = path.read_bytes()
         except OSError:
             self._remove_entry(key, unlink_file=False)
-            self.misses += 1
+            if count_miss:
+                self.misses += 1
             return None
         if not data or (data.startswith(b"RIFF") and len(data) <= 44):
             self._remove_entry(key, unlink_file=True)
-            self.misses += 1
+            if count_miss:
+                self.misses += 1
             return None
         self._index.move_to_end(key)
         self._mem_put(key, data, inserted_at)
         self.hits += 1
         return data
 
-    async def aget(self, spec: CacheKeySpec) -> bytes | None:
+    async def aget(self, spec: CacheKeySpec, *, count_miss: bool = True) -> bytes | None:
         """Non-blocking cache lookup: L1 RAM served inline, L2 disk offloaded to worker thread."""
         key = spec.digest()
         hot = self._check_mem(key)
@@ -254,24 +258,28 @@ class AudioCache:
             return hot
         entry = self._index.get(key)
         if entry is None:
-            self.misses += 1
+            if count_miss:
+                self.misses += 1
             return None
         path, _size, inserted_at = entry
         if self.ttl_sec > 0 and (self._clock() - inserted_at) >= self.ttl_sec:
             self._remove_entry(key, unlink_file=False, count_eviction=True)
             await asyncio.to_thread(path.unlink, missing_ok=True)
-            self.misses += 1
+            if count_miss:
+                self.misses += 1
             return None
         try:
             data = await asyncio.to_thread(path.read_bytes)
         except OSError:
             self._remove_entry(key, unlink_file=False)
-            self.misses += 1
+            if count_miss:
+                self.misses += 1
             return None
         if not data or (data.startswith(b"RIFF") and len(data) <= 44):
             self._remove_entry(key, unlink_file=False)
             await asyncio.to_thread(path.unlink, missing_ok=True)
-            self.misses += 1
+            if count_miss:
+                self.misses += 1
             return None
         self._index.move_to_end(key)
         self._mem_put(key, data, inserted_at)

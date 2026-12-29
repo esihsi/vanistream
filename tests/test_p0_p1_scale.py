@@ -362,3 +362,115 @@ async def test_clause_level_cache_stitch_and_phrase_prewarm(tmp_path):
     assert tts_calls["n"] == 0
     assert res.audio_bytes.startswith(b"RIFF") and len(res.audio_bytes) > 44
 
+
+@pytest.mark.asyncio
+async def test_early_flash_opener_streams_before_slow_prism(tmp_path):
+    from tests.test_orchestrator import _make_orch
+
+    orch, client = _make_orch(tmp_path)
+    flash_calls = {"opener": 0}
+    orig_stream = client.tts_stream
+
+    async def _slow_prism(_text, *, timeout_sec=None):
+        await asyncio.sleep(0.32)
+        return PrismDecision(0.10, "neutral", {"neutral": 1.0}, 0.4, 320.0)
+
+    async def _fast_llm(**kwargs):
+        await asyncio.sleep(0.03)
+        return "Hello there, I am ready to help.", "Let me know what you need next.", 30.0
+
+    async def _counting_stream(**kwargs):
+        if "Hello there" in kwargs.get("text", ""):
+            flash_calls["opener"] += 1
+        return await orig_stream(**kwargs)
+
+    client.decide_routing = _slow_prism
+    client.compose_two_beat_reply = _fast_llm
+    client.tts_stream = _counting_stream
+
+    t0 = time.perf_counter()
+    first_audio_wall = None
+    events = []
+    async for e in orch.run_turn_events(
+        TurnRequest(text="Hello", mode="vanistream", language_code="en-IN", language_explicit=True)
+    ):
+        if e["event"] == "audio_chunk" and first_audio_wall is None:
+            first_audio_wall = time.perf_counter() - t0
+        events.append(e)
+
+    assert first_audio_wall is not None and first_audio_wall < 0.25, (
+        f"Expected early flash_opener chunk before 0.32s Prism, got {first_audio_wall:.3f}s"
+    )
+    assert flash_calls["opener"] == 1
+    assert any(e["event"] == "prism_decision" for e in events)
+    assert events[-1]["event"] == "turn_complete"
+
+
+@pytest.mark.asyncio
+async def test_sole_acted_opener_promoted_to_pro_and_tags_used_accurate(tmp_path):
+    from tests.test_orchestrator import _make_orch
+
+    # Case A (f211f88e21): Pro route with <whisper> only in Sentence 1 must not drop acting to Flash.
+    orch_pro, client_pro = _make_orch(tmp_path / "pro")
+
+    async def _pro_prism(_text, *, timeout_sec=None):
+        return PrismDecision(0.95, "angry", {"angry": 0.95}, 2.4, 20.0)
+
+    async def _opener_whisper_llm(**kwargs):
+        return "<whisper>Keep this quiet please.</whisper>", "Everything else is completely fine.", 25.0
+
+    client_pro.decide_routing = _pro_prism
+    client_pro.compose_two_beat_reply = _opener_whisper_llm
+    ev_pro = [
+        e
+        async for e in orch_pro.run_turn_events(
+            TurnRequest(text="Tell me quietly", mode="vanistream", language_code="en-IN", language_explicit=True)
+        )
+    ]
+    segs_pro = [e for e in ev_pro if e["event"] == "audio_segment"]
+    assert segs_pro[0]["segment"] == "pro_expressive"
+    assert "<whisper>" in segs_pro[0]["text"]
+    assert segs_pro[1]["segment"] == "flash_continuation"
+    assert ev_pro[-1]["telemetry"]["tags_used"] == ["whisper"]
+
+    # Case B (662c01c8ba): Flash route must report tags_used=[] (not stripped speculative tags).
+    orch_fl, client_fl = _make_orch(tmp_path / "flash")
+
+    async def _fl_prism(_text, *, timeout_sec=None):
+        return PrismDecision(0.10, "neutral", {"neutral": 1.0}, 0.4, 20.0)
+
+    async def _tagged_llm(**kwargs):
+        return "<happy>Hello there.</happy>", "<happy>Have a nice day.</happy> [SIGH]", 25.0
+
+    client_fl.decide_routing = _fl_prism
+    client_fl.compose_two_beat_reply = _tagged_llm
+    ev_fl = [
+        e
+        async for e in orch_fl.run_turn_events(
+            TurnRequest(text="Hi", mode="vanistream", language_code="en-IN", language_explicit=True)
+        )
+    ]
+    compiled_fl = next(e for e in ev_fl if e["event"] == "script_compiled")
+    assert compiled_fl["tags"] == []
+    assert set(compiled_fl["raw_tags"]) == {"happy", "SIGH"}
+    assert ev_fl[-1]["telemetry"]["tags_used"] == []
+
+
+@pytest.mark.asyncio
+async def test_cache_miss_count_not_inflated_by_clause_or_lock_checks(tmp_path):
+    from tests.test_orchestrator import _make_orch
+
+    orch, _ = _make_orch(tmp_path)
+    before_misses = orch.cache.misses
+    res, cached = await orch._synthesize_with_cache(
+        text="First uncached sentence here. Second uncached sentence here.",
+        model=orch.settings.flash_model,
+        speaker=orch.settings.flash_speaker,
+        language_code="en-IN",
+        prefer_stream=True,
+    )
+    assert cached is False and res.audio_bytes
+    # Must record exactly 1 miss for the segment (not +2 for clause lookups and +1 for post-lock check).
+    assert orch.cache.misses - before_misses == 1
+
+
