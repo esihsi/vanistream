@@ -17,15 +17,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable, Protocol
 
 import httpx
 
 from .cache import AudioCache, CacheKeySpec
-from .circuit_breaker import CircuitBreaker
+from .circuit_breaker import CircuitBreaker, KeyedCircuitBreaker
 from .compiler import (
     compile_script,
     detect_nested_emotion_conflicts,
@@ -62,6 +63,70 @@ from .sarvam_client import (
 )
 from .telemetry import TelemetryStore, TurnTelemetry
 
+_HOSTILE_TAG_RE = re.compile(r"</?(?:angry|shout)>", re.I)
+
+
+class CancellationBus(Protocol):
+    """Multi-replica cancellation seam (swap InMemoryCancellationBus for Redis Pub/Sub at scale)."""
+
+    def register(self, turn_id: str, owner_id: str, task: asyncio.Task[Any]) -> None: ...
+    def unregister(self, turn_id: str, task: asyncio.Task[Any]) -> None: ...
+    def is_active(self, turn_id: str) -> bool: ...
+    def cancel(self, turn_id: str, *, owner_id: str | None = None) -> int: ...
+    def active_count(self) -> int: ...
+    def active_count_for_user(self, user_id: str) -> int: ...
+    def get_owner(self, turn_id: str) -> str | None: ...
+    def all_tasks(self) -> list[asyncio.Task[Any]]: ...
+
+
+class InMemoryCancellationBus:
+    """Single-process turn registry implementing CancellationBus."""
+
+    def __init__(self) -> None:
+        self._tasks: dict[str, asyncio.Task[Any]] = {}
+        self._owners: dict[str, str] = {}
+
+    def register(self, turn_id: str, owner_id: str, task: asyncio.Task[Any]) -> None:
+        self._tasks[turn_id] = task
+        self._owners[turn_id] = owner_id
+
+    def unregister(self, turn_id: str, task: asyncio.Task[Any]) -> None:
+        if self._tasks.get(turn_id) is task:
+            del self._tasks[turn_id]
+            self._owners.pop(turn_id, None)
+
+    def is_active(self, turn_id: str) -> bool:
+        task = self._tasks.get(turn_id)
+        return task is not None and not task.done()
+
+    def cancel(self, turn_id: str, *, owner_id: str | None = None) -> int:
+        task = self._tasks.get(turn_id)
+        if task is None or task.done():
+            return 0
+        if owner_id is not None and self._owners.get(turn_id) != owner_id:
+            return -1
+        task.cancel()
+        return 1
+
+    def active_count(self) -> int:
+        return sum(1 for t in self._tasks.values() if not t.done())
+
+    def active_count_for_user(self, user_id: str) -> int:
+        return sum(
+            1
+            for tid, task in self._tasks.items()
+            if not task.done() and self._owners.get(tid) == user_id
+        )
+
+    def get_owner(self, turn_id: str) -> str | None:
+        task = self._tasks.get(turn_id)
+        if task is None or task.done():
+            return None
+        return self._owners.get(turn_id)
+
+    def all_tasks(self) -> list[asyncio.Task[Any]]:
+        return list(self._tasks.values())
+
 
 @dataclass
 class TurnRequest:
@@ -76,6 +141,7 @@ class TurnRequest:
     turn_id: str | None = None
     history: list[dict[str, str]] = field(default_factory=list)
     user_id: str = "legacy"
+    binary_chunks: bool = False
 
 
 def should_route_to_pro(
@@ -125,6 +191,8 @@ class VaniStreamOrchestrator:
         cache: AudioCache | None = None,
         breaker: CircuitBreaker | None = None,
         telemetry: TelemetryStore | None = None,
+        cancel_bus: CancellationBus | None = None,
+        segment_breakers: KeyedCircuitBreaker | None = None,
     ) -> None:
         self.settings = settings
         self.client = client or (SarvamClient(settings) if settings.is_live else MockSarvamClient(settings))
@@ -133,37 +201,47 @@ class VaniStreamOrchestrator:
             max_entries=settings.cache_max_entries,
             max_bytes=settings.cache_max_bytes,
             ttl_sec=settings.cache_ttl_sec,
+            mem_max_entries=settings.cache_mem_max_entries,
+            mem_max_bytes=settings.cache_mem_max_bytes,
         )
         self.breaker = breaker or CircuitBreaker(
             failure_threshold=settings.cb_failure_threshold,
             cooldown_sec=settings.cb_cooldown_sec,
+            window_sec=settings.cb_window_sec,
+            min_window_requests=settings.cb_min_window_requests,
+            failure_rate_threshold=settings.cb_failure_rate_threshold,
+            backoff_factor=2.0,
+            max_cooldown_sec=settings.cb_max_cooldown_sec,
+            jitter_ratio=settings.cb_jitter_ratio,
+        )
+        self.segment_breakers = segment_breakers or KeyedCircuitBreaker(
+            failure_threshold=max(2, settings.cb_failure_threshold),
+            cooldown_sec=min(15.0, settings.cb_cooldown_sec),
+            max_cooldown_sec=settings.cb_max_cooldown_sec,
+            window_sec=settings.cb_window_sec,
+            min_window_requests=settings.cb_min_window_requests,
+            failure_rate_threshold=settings.cb_failure_rate_threshold,
+            backoff_factor=2.0,
+            jitter_ratio=settings.cb_jitter_ratio,
         )
         self.telemetry = telemetry or TelemetryStore(
             settings.telemetry_file,
             max_memory=settings.telemetry_max_memory,
             redact_pii=settings.redact_pii_telemetry,
         )
+        self.cancel_bus: CancellationBus = cancel_bus or InMemoryCancellationBus()
         self._pro_sem = asyncio.Semaphore(max(1, settings.max_parallel_pro))
-        self._active_turns: dict[str, asyncio.Task[Any]] = {}
-        self._turn_owners: dict[str, str] = {}
         self._synth_locks: dict[str, tuple[asyncio.Lock, int]] = {}
 
     @property
     def active_turns(self) -> int:
-        return sum(1 for t in self._active_turns.values() if not t.done())
+        return self.cancel_bus.active_count()
 
     def active_turns_for_user(self, user_id: str) -> int:
-        return sum(
-            1
-            for tid, task in self._active_turns.items()
-            if not task.done() and self._turn_owners.get(tid) == user_id
-        )
+        return self.cancel_bus.active_count_for_user(user_id)
 
     def get_turn_owner(self, turn_id: str) -> str | None:
-        task = self._active_turns.get(turn_id)
-        if task is None or task.done():
-            return None
-        return self._turn_owners.get(turn_id)
+        return self.cancel_bus.get_owner(turn_id)
 
     async def warmup(self) -> float | None:
         """Warm upstream TLS + Sarvam Prism worker without failing startup on transient errors."""
@@ -174,7 +252,7 @@ class VaniStreamOrchestrator:
 
     async def shutdown(self) -> None:
         """Gracefully cancel all active turns and close upstream HTTP connections."""
-        pending = list(self._active_turns.values())
+        pending = self.cancel_bus.all_tasks()
         for task in pending:
             if not task.done():
                 task.cancel()
@@ -183,30 +261,14 @@ class VaniStreamOrchestrator:
         await self.client.aclose()
 
     def is_turn_active(self, turn_id: str) -> bool:
-        task = self._active_turns.get(turn_id)
-        return task is not None and not task.done()
+        return self.cancel_bus.is_active(turn_id)
 
     def cancel_turn(self, turn_id: str, *, owner_id: str | None = None) -> int:
         """Barge-in: cancel the whole turn, scoped to its owner when owner_id is provided."""
-        task = self._active_turns.get(turn_id)
-        if task is None or task.done():
-            return 0
-        if owner_id is not None and self._turn_owners.get(turn_id) != owner_id:
-            return -1
-        task.cancel()
-        return 1
+        return self.cancel_bus.cancel(turn_id, owner_id=owner_id)
 
-    async def _synthesize_with_cache(
-        self,
-        *,
-        text: str,
-        model: str,
-        speaker: str,
-        language_code: str,
-        prefer_stream: bool,
-        on_chunk: Callable[[bytes], None] | None = None,
-    ) -> tuple[TTSResult, bool]:
-        spec = CacheKeySpec(
+    def _cache_spec(self, *, text: str, model: str, speaker: str, language_code: str) -> CacheKeySpec:
+        return CacheKeySpec(
             model=model,
             speaker=speaker,
             language_code=language_code,
@@ -218,8 +280,20 @@ class VaniStreamOrchestrator:
             dict_id=self.settings.dict_id,
             version=self.settings.cache_version,
         )
+
+    async def _synthesize_with_cache(
+        self,
+        *,
+        text: str,
+        model: str,
+        speaker: str,
+        language_code: str,
+        prefer_stream: bool,
+        on_chunk: Callable[[bytes], None] | None = None,
+    ) -> tuple[TTSResult, bool]:
+        spec = self._cache_spec(text=text, model=model, speaker=speaker, language_code=language_code)
         key = spec.digest()
-        cached = self.cache.get(spec)
+        cached = await self.cache.aget(spec)
         if cached is not None:
             return (
                 TTSResult(
@@ -240,7 +314,7 @@ class VaniStreamOrchestrator:
         try:
             async with lock:
                 # Re-check after acquiring single-flight lock so concurrent identical turns reuse audio.
-                cached = self.cache.get(spec)
+                cached = await self.cache.aget(spec)
                 if cached is not None:
                     return (
                         TTSResult(
@@ -284,7 +358,7 @@ class VaniStreamOrchestrator:
                         language_code=language_code,
                     )
 
-                self.cache.put(spec, res.audio_bytes)
+                await self.cache.aput(spec, res.audio_bytes)
                 return res, False
         finally:
             cur_lock, cur_refs = self._synth_locks[key]
@@ -302,24 +376,21 @@ class VaniStreamOrchestrator:
             return None
 
     async def run_turn_events(self, req: TurnRequest) -> AsyncIterator[dict[str, Any]]:
-        """Yield stage events for SSE. The turn runs as one task, so it has one kill switch."""
+        """Yield stage events for SSE/WS. The turn runs as one task, so it has one kill switch."""
         turn_id = req.turn_id or uuid.uuid4().hex[:10]
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         task = asyncio.create_task(self._run_turn(req, turn_id, queue.put_nowait))
         task.add_done_callback(lambda _: queue.put_nowait(None))
-        self._active_turns[turn_id] = task
-        self._turn_owners[turn_id] = req.user_id
+        self.cancel_bus.register(turn_id, req.user_id, task)
         try:
             while (event := await queue.get()) is not None:
                 yield event
             if not task.cancelled():
                 task.result()
         finally:
-            # Also reached when the HTTP client disconnects: stop spending quota.
+            # Also reached when the HTTP/WS client disconnects: stop spending quota.
             task.cancel()
-            if self._active_turns.get(turn_id) is task:
-                del self._active_turns[turn_id]
-                self._turn_owners.pop(turn_id, None)
+            self.cancel_bus.unregister(turn_id, task)
 
     async def _run_turn(
         self, req: TurnRequest, turn_id: str, emit: Callable[[dict[str, Any]], None]
@@ -355,14 +426,53 @@ class VaniStreamOrchestrator:
             total_turn_ms=0.0, cache_hit_opener=False, cache_hit_pro=False,
             pro_transport="skipped", user_id=req.user_id,
         )
+        deadline_mono = time.monotonic() + cfg.turn_deadline_sec
+
+        def remaining_sec() -> float:
+            return max(0.5, deadline_mono - time.monotonic())
+
+        seg_key = f"{cfg.pro_model}:{lang}"
         tasks: list[asyncio.Task[Any]] = []
         probe_claimed = False
+        seg_probe_claimed = False
         probe_settled = False
         emit({"event": "turn_started", "turn_id": turn_id, "user_id": req.user_id, "mode": req.mode,
               "live_api": cfg.is_live, "breaker": self.breaker.snapshot().state})
         try:
+            # P0.1: Run Prism and 105B in parallel (zero sequential Prism RTT before LLM start).
+            # Neutral prompt framing avoids <angry>/<shout> mirroring; tags are stripped if Prism routes Flash.
+            global_open = self.breaker.snapshot().state == "open"
+            seg_open = self.segment_breakers.snapshot(seg_key).state == "open"
+            speculative_pro_tags = (req.mode != "flash_only") and not (global_open or seg_open)
+            async def _bounded_prism() -> PrismDecision:
+                return await asyncio.wait_for(
+                    self.client.decide_routing(req.text), timeout=remaining_sec()
+                )
+
+            prism_task = asyncio.create_task(_bounded_prism())
+            tasks.append(prism_task)
+            llm_task: asyncio.Task[tuple[str, str, float]] | None = None
+            if not req.direct_script:
+                active_speaker = pro_speaker if speculative_pro_tags else flash_speaker
+                speaker_gender = infer_speaker_gender(active_speaker, cfg.speaker_gender)
+                llm_task = asyncio.create_task(
+                    self.client.compose_two_beat_reply(
+                        user_text=req.text,
+                        emotion="neutral",
+                        language_code=lang,
+                        use_pro_tags=speculative_pro_tags,
+                        speaker_gender=speaker_gender,
+                        history=req.history or None,
+                        language_explicitly_set=language_explicit,
+                        timeout_sec=remaining_sec(),
+                    )
+                )
+                tasks.append(llm_task)
+
             try:
-                prism = await self.client.decide_routing(req.text)
+                prism = await prism_task
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 tagged = "<" in req.text or "[" in req.text
                 prism = PrismDecision(0.6 if tagged else 0.3, "neutral", {"neutral": 1.0}, 2.0, 0.0)
@@ -384,6 +494,16 @@ class VaniStreamOrchestrator:
                 before_state = self.breaker.snapshot().state
                 if self.breaker.allow_request():
                     probe_claimed = before_state == "half_open"
+                    seg_before = self.segment_breakers.snapshot(seg_key).state
+                    if self.segment_breakers.allow_request(seg_key):
+                        seg_probe_claimed = seg_before == "half_open"
+                    else:
+                        if probe_claimed:
+                            self.breaker.release_probe()
+                            probe_claimed = False
+                        use_pro = False
+                        route_reason = "segment_circuit_open"
+                        rec.degraded_reason = f"segment_circuit_open({seg_key},{self.segment_breakers.snapshot(seg_key).retry_after_sec}s)"
                 else:
                     use_pro = False
                     route_reason = "circuit_open"
@@ -402,19 +522,20 @@ class VaniStreamOrchestrator:
             if req.direct_script:
                 raw = req.text
             else:
-                active_speaker = pro_speaker if use_pro else flash_speaker
-                speaker_gender = infer_speaker_gender(active_speaker, cfg.speaker_gender)
-                opener, beat2, rec.llm_latency_ms = await self.client.compose_two_beat_reply(
-                    user_text=req.text, emotion=prism.emotion,
-                    language_code=lang, use_pro_tags=use_pro,
-                    speaker_gender=speaker_gender,
-                    history=req.history or None,
-                    language_explicitly_set=language_explicit,
-                )
+                assert llm_task is not None
+                opener, beat2, rec.llm_latency_ms = await llm_task
                 rec.llm_attempts = int(getattr(self.client, "last_llm_attempts", 0) or 0)
                 raw = f"{opener} {beat2}".strip()
+                if raw and prism.emotion in ("angry", "fear"):
+                    raw = _HOSTILE_TAG_RE.sub("", raw).strip()
                 if not raw:
                     use_pro = False
+                    if probe_claimed and not probe_settled:
+                        self.breaker.release_probe()
+                        probe_claimed = False
+                    if seg_probe_claimed and not probe_settled:
+                        self.segment_breakers.release_probe(seg_key)
+                        seg_probe_claimed = False
                     rec.prism_route = "flash"
                     rec.degraded_reason = rec.degraded_reason or "llm_empty_fallback"
                     raw = get_empty_fallback_text(lang)
@@ -475,7 +596,9 @@ class VaniStreamOrchestrator:
                 plan = [("pro_full", text, True) for text in packed]
             else:
                 if opener_chunk.text:
-                    plan.append(("flash_opener", opener_chunk.text, False))
+                    opener_text = opener_chunk.text if use_pro else strip_tags(opener_chunk.text)
+                    if opener_text:
+                        plan.append(("flash_opener", opener_text, False))
                 if use_pro:
                     prepared: list[tuple[str, bool]] = []
                     for beat in beats:
@@ -508,8 +631,9 @@ class VaniStreamOrchestrator:
             pro_beat_count = sum(1 for _, _, is_p in plan if is_p)
             emit({"event": "script_compiled", "turn_id": turn_id,
                   "llm_latency_ms": rec.llm_latency_ms, "llm_attempts": rec.llm_attempts,
+                  "parallel_prism": not req.direct_script,
                   "full_text": raw,
-                  "flash_opener": opener_chunk.text,
+                  "flash_opener": opener_chunk.text if use_pro else strip_tags(opener_chunk.text),
                   "pro_beats": [t for _, t, is_p in plan if is_p],
                   "demoted_to_flash": demoted_to_flash,
                   "normalizations": full[0].normalized_changes if full else [],
@@ -520,7 +644,7 @@ class VaniStreamOrchestrator:
             prefer_pro_stream = cfg.pro_transport in ("auto", "stream")
 
             def start(text: str, pro: bool):
-                """Start synthesis; PCM lands in a queue as it arrives, then None."""
+                """Start synthesis; raw PCM lands in a queue and DSP limiting runs off-loop."""
                 feed: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
                 wav = WavPCMStream()
                 pending = bytearray()
@@ -528,14 +652,13 @@ class VaniStreamOrchestrator:
 
                 def flush() -> None:
                     if pending:
-                        safe_pcm = soft_limit_pcm16_bytes(bytes(pending), ceiling=0.891)
-                        feed.put_nowait({"pcm_b64": base64.b64encode(safe_pcm).decode("ascii"),
+                        feed.put_nowait({"raw_pcm": bytes(pending),
                                          "sample_rate": wav.sample_rate, "channels": wav.channels})
                         pending.clear()
 
                 def on_chunk(data: bytes) -> None:
                     pending.extend(wav.feed(data))
-                    # Batch to about 100 ms so SSE isn't flooded with tiny events.
+                    # Batch to about 100 ms so SSE/WS isn't flooded with tiny frames.
                     if pending and len(pending) >= wav.sample_rate * wav.channels // 5:
                         if not first_audio:
                             first_audio.append(elapsed())
@@ -581,15 +704,24 @@ class VaniStreamOrchestrator:
                         if not rec.perceived_ttfa_ms:
                             rec.perceived_ttfa_ms = round(elapsed(), 1)
                         sent += 1
-                        emit({
+                        safe_pcm = await asyncio.to_thread(
+                            soft_limit_pcm16_bytes, part["raw_pcm"], ceiling=0.891
+                        )
+                        payload_chunk: dict[str, Any] = {
                             "event": "audio_chunk",
                             "turn_id": turn_id,
                             "index": index,
                             "segment": name,
                             "model": seg_model,
                             "target_emotion": target_emo,
-                            **part,
-                        })
+                            "sample_rate": part["sample_rate"],
+                            "channels": part["channels"],
+                        }
+                        if req.binary_chunks:
+                            payload_chunk["pcm_bytes"] = safe_pcm
+                        else:
+                            payload_chunk["pcm_b64"] = base64.b64encode(safe_pcm).decode("ascii")
+                        emit(payload_chunk)
                     return await task
 
                 try:
@@ -598,12 +730,15 @@ class VaniStreamOrchestrator:
                         res, cached, ready = await relay(job)
                         if pro and not cached:
                             self.breaker.record_success()
+                            self.segment_breakers.record_success(seg_key)
                             probe_settled = True
                     except (SarvamAPIError, httpx.HTTPError) as exc:
                         if not pro:
                             raise
                         status = getattr(exc, "status_code", None)
-                        self.breaker.record_failure(status, getattr(exc, "retry_after_sec", None))
+                        retry_after = getattr(exc, "retry_after_sec", None)
+                        self.breaker.record_failure(status, retry_after)
+                        self.segment_breakers.record_failure(seg_key, status, retry_after)
                         probe_settled = True
                         degraded = rec.degraded_reason = f"pro_fallback_{status or 'network'}"
                         rec.pro_transport = "fallback_flash"
@@ -617,7 +752,14 @@ class VaniStreamOrchestrator:
                     continue
 
                 ttfa = res.pcm_ttfa_ms or res.ttfa_ms
-                report = self._safe_analyze(res.audio_bytes, strip_tags(text))
+                meta_spec = self._cache_spec(
+                    text=text, model=res.model, speaker=res.speaker, language_code=lang
+                )
+                report = self.cache.get_meta(meta_spec) if cached else None
+                if report is None:
+                    report = await asyncio.to_thread(self._safe_analyze, res.audio_bytes, strip_tags(text))
+                    if report is not None:
+                        self.cache.put_meta(meta_spec, report)
                 if not rec.perceived_ttfa_ms:
                     rec.perceived_ttfa_ms = round(ready, 1)
                 rec.warnings.extend(res.warnings)
@@ -645,13 +787,14 @@ class VaniStreamOrchestrator:
                     else:
                         try:
                             target_emo = dominant_emotion(text)
-                            stitched = match_rms_and_crossfade(
+                            stitched = await asyncio.to_thread(
+                                match_rms_and_crossfade,
                                 stitched,
                                 res.audio_bytes,
                                 crossfade_ms=cfg.crossfade_ms,
                                 target_emotion=target_emo,
                             )
-                            if pro:
+                            if pro and not req.binary_chunks:
                                 stitched_b64 = base64.b64encode(stitched).decode("ascii")
                         except Exception:
                             pass
@@ -661,28 +804,38 @@ class VaniStreamOrchestrator:
                 if cfg.audio_codec == "wav" and report and (report.is_clipped or report.peak_amplitude > 0.891):
                     try:
                         if report.is_clipped:
-                            playback_bytes = level_wav_dynamics(res.audio_bytes, ceiling=0.891)
+                            playback_bytes = await asyncio.to_thread(
+                                level_wav_dynamics, res.audio_bytes, ceiling=0.891
+                            )
                         else:
-                            samples, sr = wav_bytes_to_array(res.audio_bytes)
-                            playback_bytes = array_to_wav_bytes(soft_limit_peak(samples, ceiling=0.891), sr)
+                            def _limit_only(raw_wav: bytes) -> bytes:
+                                samples, sr = wav_bytes_to_array(raw_wav)
+                                return array_to_wav_bytes(soft_limit_peak(samples, ceiling=0.891), sr)
+
+                            playback_bytes = await asyncio.to_thread(_limit_only, res.audio_bytes)
                         client_fixed = True
                     except Exception:
                         playback_bytes = res.audio_bytes
 
-                emit({"event": "audio_segment", "turn_id": turn_id, "segment": name,
-                      "index": index, "model": res.model,
-                      "transport": "fallback_flash" if degraded else res.transport,
-                      "cache_hit": cached, "degraded_reason": degraded, "ttfa_ms": ttfa,
-                      "ready_ms": round(ready, 1), "first_byte_ms": res.ttfa_ms,
-                      "first_chunk_bytes": res.first_chunk_bytes, "chunk_count": res.chunk_count,
-                      "total_ms": res.total_ms, "runway_margin_ms": runway,
-                      "emotion_isolated": pro and pro_beat_count > 1, "request_id": res.request_id,
-                      "warnings": res.warnings, "text": text,
-                      "acoustic": report.__dict__ if report else None,
-                      "client_fixed": client_fixed,
-                      "audio_b64": base64.b64encode(playback_bytes).decode("ascii"),
-                      "stitched_b64": stitched_b64, "codec": res.codec,
-                      "sample_rate": res.sample_rate, "streamed": sent > 0})
+                seg_evt: dict[str, Any] = {
+                    "event": "audio_segment", "turn_id": turn_id, "segment": name,
+                    "index": index, "model": res.model,
+                    "transport": "fallback_flash" if degraded else res.transport,
+                    "cache_hit": cached, "degraded_reason": degraded, "ttfa_ms": ttfa,
+                    "ready_ms": round(ready, 1), "first_byte_ms": res.ttfa_ms,
+                    "first_chunk_bytes": res.first_chunk_bytes, "chunk_count": res.chunk_count,
+                    "total_ms": res.total_ms, "runway_margin_ms": runway,
+                    "emotion_isolated": pro and pro_beat_count > 1, "request_id": res.request_id,
+                    "warnings": res.warnings, "text": text,
+                    "acoustic": report.__dict__ if report else None,
+                    "client_fixed": client_fixed,
+                    "codec": res.codec,
+                    "sample_rate": res.sample_rate, "streamed": sent > 0,
+                }
+                if not req.binary_chunks:
+                    seg_evt["audio_b64"] = base64.b64encode(playback_bytes).decode("ascii")
+                    seg_evt["stitched_b64"] = stitched_b64
+                emit(seg_evt)
         except asyncio.CancelledError:
             rec.cancelled, rec.pro_transport = True, "cancelled"
             emit({"event": "turn_cancelled", "turn_id": turn_id})
@@ -692,6 +845,8 @@ class VaniStreamOrchestrator:
         finally:
             if probe_claimed and not probe_settled:
                 self.breaker.release_probe()
+            if seg_probe_claimed and not probe_settled:
+                self.segment_breakers.release_probe(seg_key)
             for job in tasks:
                 job.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -701,4 +856,5 @@ class VaniStreamOrchestrator:
         self.telemetry.record(rec)
         emit({"event": "turn_complete", "turn_id": turn_id, "telemetry": rec.to_dict(),
               "cache": self.cache.stats(), "breaker": self.breaker.snapshot().__dict__,
+              "segment_breakers": self.segment_breakers.snapshots(),
               "summary": self.telemetry.summary(user_id=req.user_id)})

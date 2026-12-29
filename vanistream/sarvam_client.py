@@ -447,6 +447,38 @@ def _extract_inline_reply_language(user_text: str) -> str | None:
     return None
 
 
+def trim_history_budget(
+    history: list[dict[str, str]] | None,
+    *,
+    max_messages: int = 20,
+    max_chars_per_msg: int = 2000,
+    max_total_chars: int = 12000,
+) -> list[dict[str, str]]:
+    """Keep newest valid user/assistant turns within message and total character/token budgets."""
+    if not history or max_messages <= 0 or max_total_chars <= 0:
+        return []
+    kept_rev: list[dict[str, str]] = []
+    used = 0
+    for item in reversed(history):
+        if len(kept_rev) >= max_messages:
+            break
+        role = str(item.get("role", "")).strip().lower()
+        content = str(item.get("content", "")).strip()[:max_chars_per_msg]
+        if role not in ("user", "assistant") or not content:
+            continue
+        remaining = max_total_chars - used
+        if remaining <= 0:
+            break
+        if len(content) > remaining:
+            if not kept_rev:
+                kept_rev.append({"role": role, "content": content[-remaining:]})
+            break
+        kept_rev.append({"role": role, "content": content})
+        used += len(content)
+    kept_rev.reverse()
+    return kept_rev
+
+
 class SarvamClient:
     """Async HTTP client for Sarvam's 4 core APIs used by VaniStream."""
 
@@ -475,7 +507,7 @@ class SarvamClient:
         res = await self.decide_routing("ping")
         return res.latency_ms
 
-    async def decide_routing(self, text: str) -> PrismDecision:
+    async def decide_routing(self, text: str, *, timeout_sec: float | None = None) -> PrismDecision:
         """Call Sarvam Prism (POST /v2/systemone) to route Flash vs Pro in ~44ms."""
         payload = {
             "model": self.settings.prism_model,
@@ -518,7 +550,11 @@ class SarvamClient:
                 },
             },
         }
-        timeout = self.settings.prism_timeout_sec
+        timeout = (
+            min(self.settings.prism_timeout_sec, max(0.2, timeout_sec))
+            if timeout_sec is not None
+            else self.settings.prism_timeout_sec
+        )
         t0 = time.perf_counter()
         try:
             resp = await self._client.post("/v2/systemone", json=payload, timeout=timeout)
@@ -559,6 +595,7 @@ class SarvamClient:
         history: list[dict[str, str]] | None = None,
         system_prompt_override: str | None = None,
         language_explicitly_set: bool = False,
+        timeout_sec: float | None = None,
     ) -> tuple[str, str, float]:
         """Use Sarvam 105B Conversations to return (opener_sentence, expressive_beat, latency_ms)."""
         emo_key = (emotion or "neutral").strip().lower()
@@ -787,12 +824,15 @@ class SarvamClient:
         messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
         has_history_msgs = False
         if history and not single_target:
-            for item in history[-100:]:
-                role = str(item.get("role", "")).strip().lower()
-                content = str(item.get("content", "")).strip()[:2000]
-                if role in ("user", "assistant") and content:
-                    messages.append({"role": role, "content": content})
-                    has_history_msgs = True
+            trimmed_hist = trim_history_budget(
+                history,
+                max_messages=self.settings.max_history_messages,
+                max_chars_per_msg=2000,
+                max_total_chars=self.settings.max_history_total_chars,
+            )
+            if trimmed_hist:
+                messages.extend(trimmed_hist)
+                has_history_msgs = True
         if has_history_msgs:
             if inline_reply_lang:
                 target_lock = f" strictly in {inline_reply_lang} using ONLY {inline_script} script"
@@ -824,6 +864,7 @@ class SarvamClient:
             {"temperature": 0.4, "response_format": {"type": "json_object"}},
             {"temperature": 0.7},  # Plain-text recovery if JSON mode returns empty/truncated
         )
+        llm_timeout = min(25.0, max(1.0, timeout_sec)) if timeout_sec is not None else 25.0
         total_latency_ms = 0.0
         opener = ""
         beat2 = ""
@@ -836,7 +877,7 @@ class SarvamClient:
             self.last_llm_attempts = idx + 1
             req_payload = {**base_payload, **overrides}
             t0 = time.perf_counter()
-            resp = await self._client.post("/v2/chat/completions", json=req_payload, timeout=25.0)
+            resp = await self._client.post("/v2/chat/completions", json=req_payload, timeout=llm_timeout)
             total_latency_ms += (time.perf_counter() - t0) * 1000.0
             if resp.status_code >= 400:
                 raise SarvamAPIError(
@@ -904,7 +945,7 @@ class SarvamClient:
                 }
                 self.last_llm_attempts += 1
                 t0 = time.perf_counter()
-                retry_resp = await self._client.post("/v2/chat/completions", json=retry_payload, timeout=25.0)
+                retry_resp = await self._client.post("/v2/chat/completions", json=retry_payload, timeout=llm_timeout)
                 total_latency_ms += (time.perf_counter() - t0) * 1000.0
                 if retry_resp.status_code < 400:
                     retry_data = retry_resp.json()
@@ -1182,7 +1223,7 @@ class MockSarvamClient:
     async def warmup(self) -> float:
         return 0.0
 
-    async def decide_routing(self, text: str) -> PrismDecision:
+    async def decide_routing(self, text: str, *, timeout_sec: float | None = None) -> PrismDecision:
         await asyncio.sleep(0.045)  # ~45ms realistic Prism latency
         self.last_prism_request_id = f"mock-prism-{uuid.uuid4().hex[:8]}"
         lower = text.lower()
@@ -1232,6 +1273,7 @@ class MockSarvamClient:
         history: list[dict[str, str]] | None = None,
         system_prompt_override: str | None = None,
         language_explicitly_set: bool = False,
+        timeout_sec: float | None = None,
     ) -> tuple[str, str, float]:
         from .languages import get_language_spec
 

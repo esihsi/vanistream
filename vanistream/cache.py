@@ -1,15 +1,29 @@
-"""Content-addressable audio cache fixing `enable_cached_responses` being a no-op."""
+"""Two-tier content-addressable audio cache (L1 RAM LRU + L2 disk LRU) with Unicode-normalized keys."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
+import re
 import time
+import unicodedata
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\ufeff]")
+_WS_RE = re.compile(r"\s+")
+
+
+def normalize_cache_text(text: str) -> str:
+    """Canonicalize text for cache hashing without altering spoken prosody or tags."""
+    nfc = unicodedata.normalize("NFC", text or "")
+    cleaned = _ZERO_WIDTH_RE.sub("", nfc).replace("\u00a0", " ")
+    return _WS_RE.sub(" ", cleaned).strip()
 
 
 @dataclass(frozen=True)
@@ -35,7 +49,7 @@ class CacheKeySpec:
                 "model": self.model,
                 "speaker": self.speaker,
                 "language_code": self.language_code,
-                "text": self.text,
+                "text": normalize_cache_text(self.text),
                 "pace": round(self.pace, 3),
                 "pitch": round(self.pitch, 3),
                 "loudness": round(self.loudness, 3),
@@ -50,7 +64,7 @@ class CacheKeySpec:
 
 
 class AudioCache:
-    """Disk-backed content-addressable cache with O(1) in-memory LRU eviction, TTL, and atomic writes."""
+    """Two-tier content-addressable cache: L1 RAM hot LRU + L2 disk LRU with TTL & atomic writes."""
 
     def __init__(
         self,
@@ -59,24 +73,71 @@ class AudioCache:
         max_bytes: int = 256 * 1024 * 1024,
         ttl_sec: float = 0.0,
         clock=time.time,
+        *,
+        mem_max_entries: int = 64,
+        mem_max_bytes: int = 16 * 1024 * 1024,
     ) -> None:
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.max_entries = max_entries
         self.max_bytes = max_bytes
+        self.mem_max_entries = max(0, mem_max_entries)
+        self.mem_max_bytes = max(0, mem_max_bytes)
         self.ttl_sec = max(0.0, ttl_sec)
         self._clock = clock
         self.hits = 0
+        self.mem_hits = 0
         self.misses = 0
         self.evictions = 0
         # OrderedDict maps cache_key -> (path, byte_size, mtime_epoch); oldest first.
         self._index: OrderedDict[str, tuple[Path, int, float]] = OrderedDict()
         self._total_bytes = 0
+        # L1 hot RAM LRU: cache_key -> (audio_bytes, inserted_at)
+        self._mem: OrderedDict[str, tuple[bytes, float]] = OrderedDict()
+        self._mem_bytes = 0
+        # Optional sidecar analysis metadata (avoids re-running numpy analyze_wav on cache hits)
+        self._meta: OrderedDict[str, Any] = OrderedDict()
         self._load_index()
 
     def _path_for(self, key: str, codec: str) -> Path:
         safe_codec = "".join(ch for ch in codec.lower() if ch.isalnum()) or "bin"
         return self.cache_dir / f"{key}.{safe_codec}"
+
+    def _mem_put(self, key: str, data: bytes, inserted_at: float) -> None:
+        if self.mem_max_entries <= 0 or self.mem_max_bytes <= 0:
+            return
+        if len(data) > self.mem_max_bytes:
+            return
+        old = self._mem.pop(key, None)
+        if old is not None:
+            self._mem_bytes = max(0, self._mem_bytes - len(old[0]))
+        self._mem[key] = (data, inserted_at)
+        self._mem_bytes += len(data)
+        self._mem.move_to_end(key)
+        while self._mem and (len(self._mem) > self.mem_max_entries or self._mem_bytes > self.mem_max_bytes):
+            _, (evicted, _) = self._mem.popitem(last=False)
+            self._mem_bytes = max(0, self._mem_bytes - len(evicted))
+
+    def _mem_remove(self, key: str) -> None:
+        old = self._mem.pop(key, None)
+        if old is not None:
+            self._mem_bytes = max(0, self._mem_bytes - len(old[0]))
+
+    def get_meta(self, spec: CacheKeySpec) -> Any | None:
+        key = spec.digest()
+        val = self._meta.get(key)
+        if val is not None:
+            self._meta.move_to_end(key)
+        return val
+
+    def put_meta(self, spec: CacheKeySpec, meta: Any) -> None:
+        if self.max_entries <= 0:
+            return
+        key = spec.digest()
+        self._meta[key] = meta
+        self._meta.move_to_end(key)
+        while len(self._meta) > max(1, self.max_entries):
+            self._meta.popitem(last=False)
 
     def _load_index(self) -> None:
         entries: list[tuple[float, str, Path, int]] = []
@@ -95,6 +156,8 @@ class AudioCache:
         self._evict_if_needed()
 
     def _remove_entry(self, key: str, *, unlink_file: bool = True, count_eviction: bool = False) -> None:
+        self._mem_remove(key)
+        self._meta.pop(key, None)
         item = self._index.pop(key, None)
         if item is None:
             return
@@ -119,8 +182,26 @@ class AudioCache:
             oldest_key = next(iter(self._index))
             self._remove_entry(oldest_key, unlink_file=True, count_eviction=True)
 
+    def _check_mem(self, key: str) -> bytes | None:
+        mem_item = self._mem.get(key)
+        if mem_item is None:
+            return None
+        data, inserted_at = mem_item
+        if self.ttl_sec > 0 and (self._clock() - inserted_at) >= self.ttl_sec:
+            self._remove_entry(key, unlink_file=True, count_eviction=True)
+            return None
+        self._mem.move_to_end(key)
+        if key in self._index:
+            self._index.move_to_end(key)
+        self.hits += 1
+        self.mem_hits += 1
+        return data
+
     def get(self, spec: CacheKeySpec) -> bytes | None:
         key = spec.digest()
+        hot = self._check_mem(key)
+        if hot is not None:
+            return hot
         entry = self._index.get(key)
         if entry is None:
             self.misses += 1
@@ -141,14 +222,44 @@ class AudioCache:
             self.misses += 1
             return None
         self._index.move_to_end(key)
+        self._mem_put(key, data, inserted_at)
         self.hits += 1
         return data
 
-    def put(self, spec: CacheKeySpec, audio_bytes: bytes) -> str:
-        if not audio_bytes or (audio_bytes.startswith(b"RIFF") and len(audio_bytes) <= 44):
-            return ""
+    async def aget(self, spec: CacheKeySpec) -> bytes | None:
+        """Non-blocking cache lookup: L1 RAM served inline, L2 disk offloaded to worker thread."""
         key = spec.digest()
-        path = self._path_for(key, spec.codec)
+        hot = self._check_mem(key)
+        if hot is not None:
+            return hot
+        entry = self._index.get(key)
+        if entry is None:
+            self.misses += 1
+            return None
+        path, _size, inserted_at = entry
+        if self.ttl_sec > 0 and (self._clock() - inserted_at) >= self.ttl_sec:
+            self._remove_entry(key, unlink_file=False, count_eviction=True)
+            await asyncio.to_thread(path.unlink, missing_ok=True)
+            self.misses += 1
+            return None
+        try:
+            data = await asyncio.to_thread(path.read_bytes)
+        except OSError:
+            self._remove_entry(key, unlink_file=False)
+            self.misses += 1
+            return None
+        if not data or (data.startswith(b"RIFF") and len(data) <= 44):
+            self._remove_entry(key, unlink_file=False)
+            await asyncio.to_thread(path.unlink, missing_ok=True)
+            self.misses += 1
+            return None
+        self._index.move_to_end(key)
+        self._mem_put(key, data, inserted_at)
+        self.hits += 1
+        return data
+
+    def _write_disk_atomic(self, key: str, codec: str, audio_bytes: bytes) -> Path:
+        path = self._path_for(key, codec)
         tmp = self.cache_dir / f".{key}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
         try:
             tmp.write_bytes(audio_bytes)
@@ -159,11 +270,36 @@ class AudioCache:
             except OSError:
                 pass
             raise
+        return path
+
+    def put(self, spec: CacheKeySpec, audio_bytes: bytes) -> str:
+        if not audio_bytes or (audio_bytes.startswith(b"RIFF") and len(audio_bytes) <= 44):
+            return ""
+        key = spec.digest()
+        path = self._write_disk_atomic(key, spec.codec, audio_bytes)
+        now = self._clock()
         if key in self._index:
             self._remove_entry(key, unlink_file=False)
-        self._index[key] = (path, len(audio_bytes), self._clock())
+        self._index[key] = (path, len(audio_bytes), now)
         self._total_bytes += len(audio_bytes)
         self._index.move_to_end(key)
+        self._mem_put(key, audio_bytes, now)
+        self._evict_if_needed()
+        return key
+
+    async def aput(self, spec: CacheKeySpec, audio_bytes: bytes) -> str:
+        """Non-blocking atomic write to L2 disk + synchronous L1 RAM promotion."""
+        if not audio_bytes or (audio_bytes.startswith(b"RIFF") and len(audio_bytes) <= 44):
+            return ""
+        key = spec.digest()
+        path = await asyncio.to_thread(self._write_disk_atomic, key, spec.codec, audio_bytes)
+        now = self._clock()
+        if key in self._index:
+            self._remove_entry(key, unlink_file=False)
+        self._index[key] = (path, len(audio_bytes), now)
+        self._total_bytes += len(audio_bytes)
+        self._index.move_to_end(key)
+        self._mem_put(key, audio_bytes, now)
         self._evict_if_needed()
         return key
 
@@ -175,9 +311,12 @@ class AudioCache:
     def stats(self) -> dict[str, int | float]:
         return {
             "hits": self.hits,
+            "mem_hits": self.mem_hits,
             "misses": self.misses,
             "hit_rate": self.hit_rate,
             "entries": len(self._index),
+            "mem_entries": len(self._mem),
             "bytes_used": self._total_bytes,
+            "mem_bytes_used": self._mem_bytes,
             "evictions": self.evictions,
         }

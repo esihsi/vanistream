@@ -14,12 +14,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
+import struct
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
@@ -27,7 +29,7 @@ from pydantic import BaseModel, Field, field_validator
 from .config import Settings
 from .languages import SUPPORTED_LANGUAGES, list_languages_payload, normalize_language_code
 from .orchestrator import TurnRequest, VaniStreamOrchestrator
-from .sarvam_client import MockSarvamClient
+from .sarvam_client import MockSarvamClient, trim_history_budget
 from .security import (
     TURN_ID_RE,
     USER_COOKIE_NAME,
@@ -40,6 +42,15 @@ from .security import (
 
 WEB_INDEX = Path(__file__).resolve().parent.parent / "web" / "index.html"
 logger = logging.getLogger("vanistream")
+
+
+def _pack_pcm_frame(index: int, sample_rate: int, pcm_bytes: bytes) -> bytes:
+    """Pack raw PCM16 into an 8-byte binary WS frame: b'VS01' + seg_idx(u8) + sr(u24be) + pcm16."""
+    return (
+        struct.pack("!4sB", b"VS01", index & 0xFF)
+        + (max(0, sample_rate) & 0xFFFFFF).to_bytes(3, "big")
+        + pcm_bytes
+    )
 
 
 class SynthesizePayload(BaseModel):
@@ -71,13 +82,12 @@ class SynthesizePayload(BaseModel):
     @field_validator("history")
     @classmethod
     def _sanitize_history(cls, value: list[dict[str, str]]) -> list[dict[str, str]]:
-        cleaned: list[dict[str, str]] = []
-        for item in value[-100:]:
-            role = str(item.get("role", "")).strip().lower()
-            content = str(item.get("content", "")).strip()[:2000]
-            if role in ("user", "assistant") and content:
-                cleaned.append({"role": role, "content": content})
-        return cleaned
+        return trim_history_budget(
+            value,
+            max_messages=20,
+            max_chars_per_msg=2000,
+            max_total_chars=12000,
+        )
 
 
 def _client_ip(request: Request, trust_proxy: bool = False) -> str:
@@ -142,6 +152,7 @@ def _format_prometheus(orch: VaniStreamOrchestrator) -> str:
 
 def create_app(custom_settings: Settings | None = None) -> FastAPI:
     cfg = custom_settings or Settings.from_env()
+    session_secret = cfg.session_secret or secrets.token_urlsafe(32)
     orch = VaniStreamOrchestrator(cfg)
     limiter = SlidingWindowRateLimiter(max_requests=cfg.rate_limit_rpm, window_sec=60.0)
     ip_ceiling = max(cfg.rate_limit_rpm * 3, cfg.rate_limit_rpm) if cfg.rate_limit_rpm > 0 else 0
@@ -172,6 +183,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     application.state.settings = cfg
+    application.state.session_secret = session_secret
     application.state.orchestrator = orch
     application.state.limiter = limiter
     application.state.ip_limiter = ip_limiter
@@ -199,6 +211,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             user_id, new_cookie = resolve_user_identity(
                 cookie_token=request.cookies.get(USER_COOKIE_NAME),
                 header_value=request.headers.get(USER_HEADER_NAME),
+                signing_secret=session_secret,
+                allow_unsigned_header=not cfg.auth_required,
             )
             request.state.user_id = user_id
         else:
@@ -288,6 +302,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             },
             "cache": orch.cache.stats(),
             "breaker": orch.breaker.snapshot().__dict__,
+            "segment_breakers": orch.segment_breakers.snapshots(),
         }
 
     @application.get("/api/ready")
@@ -350,6 +365,101 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 "X-Accel-Buffering": "no",
             },
         )
+
+    @application.websocket("/ws/turn")
+    async def ws_turn(websocket: WebSocket) -> None:
+        """Binary PCM16 WebSocket endpoint: zero base64 overhead + in-band {'type': 'cancel'} barge-in."""
+        auth_hdr = websocket.headers.get("authorization")
+        qp_token = websocket.query_params.get("token")
+        candidate = auth_hdr or (f"Bearer {qp_token}" if qp_token else None)
+        if not verify_bearer_token(cfg.api_token, candidate):
+            await websocket.close(code=4401)
+            return
+        user_id, _ = resolve_user_identity(
+            cookie_token=websocket.cookies.get(USER_COOKIE_NAME),
+            header_value=websocket.headers.get(USER_HEADER_NAME),
+            signing_secret=session_secret,
+            allow_unsigned_header=not cfg.auth_required,
+        )
+        ip = websocket.client.host if websocket.client else "unknown"
+        if cfg.trust_proxy:
+            fwd = websocket.headers.get("x-forwarded-for")
+            if fwd:
+                ip = fwd.split(",")[0].strip()
+        await websocket.accept()
+        try:
+            raw_msg = await websocket.receive_json()
+        except WebSocketDisconnect:
+            return
+        except Exception:
+            await websocket.send_json({"event": "error", "message": "Invalid JSON turn payload."})
+            await websocket.close(code=1003)
+            return
+        allowed_u, retry_u = limiter.allow(f"u:{user_id}")
+        allowed_ip, retry_ip = ip_limiter.allow(f"ip:{ip}")
+        if not allowed_u or not allowed_ip:
+            await websocket.send_json({
+                "event": "error",
+                "status_code": 429,
+                "message": "Rate limit exceeded.",
+                "retry_after_sec": int(retry_u if not allowed_u else retry_ip),
+            })
+            await websocket.close(code=4429)
+            return
+        try:
+            payload = SynthesizePayload.model_validate(raw_msg)
+        except Exception as exc:
+            await websocket.send_json({"event": "error", "message": f"Validation error: {exc}"})
+            await websocket.close(code=1003)
+            return
+        turn_id = payload.turn_id or uuid.uuid4().hex[:10]
+        if orch.is_turn_active(turn_id):
+            await websocket.send_json({"event": "error", "message": f"Turn '{turn_id}' is already active."})
+            await websocket.close(code=4409)
+            return
+        req = TurnRequest(
+            text=payload.text,
+            mode=payload.mode,
+            language_code=payload.language_code,
+            language_explicit=payload.language_code is not None,
+            direct_script=payload.direct_script,
+            sanitize_tags=payload.sanitize_tags,
+            flash_speaker=payload.flash_speaker,
+            pro_speaker=payload.pro_speaker,
+            turn_id=turn_id,
+            history=payload.history,
+            user_id=user_id,
+            binary_chunks=True,
+        )
+
+        async def _listen_control() -> None:
+            while True:
+                try:
+                    msg = await websocket.receive_json()
+                except Exception:
+                    orch.cancel_turn(turn_id, owner_id=user_id)
+                    return
+                if isinstance(msg, dict) and str(msg.get("type") or "").lower() == "cancel":
+                    orch.cancel_turn(turn_id, owner_id=user_id)
+                    return
+
+        ctrl_task = asyncio.create_task(_listen_control())
+        try:
+            async for evt in orch.run_turn_events(req):
+                if evt.get("event") == "audio_chunk" and "pcm_bytes" in evt:
+                    frame = _pack_pcm_frame(
+                        int(evt.get("index", 0)),
+                        int(evt.get("sample_rate", cfg.sample_rate)),
+                        evt["pcm_bytes"],
+                    )
+                    await websocket.send_bytes(frame)
+                else:
+                    await websocket.send_json(evt)
+        except WebSocketDisconnect:
+            orch.cancel_turn(turn_id, owner_id=user_id)
+        finally:
+            ctrl_task.cancel()
+            await asyncio.gather(ctrl_task, return_exceptions=True)
 
     @application.post("/api/cancel/{turn_id}", dependencies=[Depends(require_auth)])
     async def cancel_turn(request: Request, turn_id: str) -> dict[str, Any]:
@@ -424,6 +534,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "summary": orch.telemetry.summary(user_id=filter_uid),
             "cache": orch.cache.stats(),
             "breaker": orch.breaker.snapshot().__dict__,
+            "segment_breakers": orch.segment_breakers.snapshots(),
             "events": orch.telemetry.list_events(limit=clamped, user_id=filter_uid),
         }
 
