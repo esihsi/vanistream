@@ -583,3 +583,30 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
 - **Runtime optimizations verified in the same log:** Every turn packed down to **exactly 2 TTS calls** (including the `17.84s` dual-language reply), disk cache served `flash_opener` in **`1 ms`** (`45d693f8ae` perceived TTFA **`510 ms`**), Prism stayed warm at **`113.1–135.2 ms`** on 6/6 turns, and perceived TTFA held **`510–591 ms`** on 5/6 turns.
 - **Suggestion for Sarvam:** Expand cross-lingual Indic numeral/vocabulary accuracy (`0–100` across `hi/bn/mr/gu/ta/te/kn/ml/pa/od`) in `sarvam-105b-conversations` post-training, and reduce self-reinforcing certainty when a user directly corrects a factual error in multi-turn chat.
 
+---
+
+### Finding 36 — Live `scripts/llm_eval.py` Sweep (`63` Eval Calls): Cross-Lingual Numeral "Hindi-Echo Collapse", Sycophantic Fake Correction, Attempt-3 Pseudo-Dict Leak & JSON-Mode A/B
+
+- **Eval Runs (UTC `2026-12-29`):** `outputs/llm_eval/20261229_072731` (all 5 suites, `trials=2`) and `outputs/llm_eval/20261229_072826` (`json_ab, numerals, correction`, `trials=3`).
+- **1. Single-Turn `json_object` vs `plain_text` A/B (`40/40` clean):**
+  - Across `hi-IN`, `bn-IN`, `en-IN`, and `ta-IN` (`n=5` total per lang/mode across both runs): **0 empty completions, 100% Parse OK, 100% Valid JSON**.
+  - Run 2 (`n=3` per cell) p50/p95: `bn-IN` `286.4/332.1 ms` vs `255.3/337.8 ms`, `en-IN` `220.5/324.1 ms` vs `257.9/278.0 ms`, `hi-IN` `275.7/368.6 ms` vs `238.1/276.1 ms`, `ta-IN` `351.6/361.4 ms` vs `390.5/419.6 ms`.
+  - Retries **did** still trigger on multi-turn/cross-lingual prompts (`bn_85_from_hi` run 2: `attempts=3`; `f35_bn_85_correction` run 1: `attempts=2`), narrowing Finding 33's retry skew away from single-turn `json_object` alone.
+- **2. Mid-Conversation Language Switch (`4/5` passed on attempt 1, validating Finding 34 fix):**
+  - Pinned dropdown switches (`hi → bn`: `20261229_397bf870-055f-4c18-a5b8-61634d1fdcd6`, `hi → en`: `20261229_bcca134f-6a4c-4487-9f01-c17770caaaba`, `hi → ta`: `20261229_6252e539-acac-4aad-bc6a-177f70a4f402`) and unpinned native Bengali (`20261229_f90dab6e-9e1c-4514-a8c1-e940365487a5`) all passed on **attempt 1** (`227.5–316.6 ms`, `leaked=[]`).
+  - `hi_to_en_inline_keep_name` (`20261229_64407004-27e5-4919-ae35-03b442f2faf6`) replied 100% in Hindi due to a **VaniStream pin-vs-inline prompt conflict** (`language_explicitly_set=True` forced `hi-IN` despite `"Reply in English."`). **Fixed:** `_extract_inline_reply_language()` now overrides the pinned lock (and drops Devanagari priming) while preserving conversation history.
+- **3. Cross-Lingual Indic Numeral "Hindi-Echo Collapse" (`hi-IN` → `mr/gu/bn`):**
+  - **`mr_49_from_hi` (2/2 FAIL — Marathi `49` = `एकोणपन्नास`):** echoed Hindi `"उन्चास"` (`20261229_e48930f1-a4a0-4729-a3b3-7d8c7de08a15`, `20261229_6bbcddc3-d93a-46ee-8540-8317fdf532a0`; second reply also slipped to `"पूछ सकती हूँ"`).
+  - **`gu_89_from_hi` (2/2 FAIL — Gujarati `89` = `નેવ્યાસી`):** echoed Hindi `"नवासी"` (`20261229_0fde470a-93f7-4ed7-809d-939d0bf9ae45`, `20261229_ec322f84-78fc-409f-99d5-a40f43b2c59c`).
+  - **`bn_69_from_hi` (Bengali `69` = `ঊনসত্তর`):** run 1 emitted Devanagari `"उनसत्तर"` only (`20261229_2f69c0e0-2cd9-4cf5-935a-0ab6c0a146df`); run 2 wrote *"इसे बंगाली लिपि में उनहत्तर लिखा जाता है"* — Devanagari claimed as Bengali script (`20261229_a9266aab-3f91-4dd2-97c6-2d397e760e22`).
+  - **`bn_79_from_hi` (Bengali `79` = `উনাশি`):** run 1 opener hallucinated ***"इकहत्तर साल की उम्र में…"*** (`71`, unrelated) + beat2 echoed Hindi `"उन्यासी"` (`20261229_0518d867-27ff-48e2-ada3-37133d5bfff9`); run 2 emitted Devanagari `"उनासी"` only (`20261229_e7ad069a-72c6-4e4e-8386-508c54111f66`).
+  - **`bn_85_from_hi` vs `bn_85_native`:** asked in Hindi, run 1 claimed Hindi `"पचासी"` is written/read in Bengali (`20261229_c37f3824-aadb-47b1-bd0e-9b8674c0c2cd`). Asked natively in Bengali (`bn_85_native`), **2/2 returned `পঁচাশি` correctly** (though both weirdly opened with `"আশি পাঁচ"` = *"80 5"*: `20261229_d525b1fd-8868-4424-87b9-46533b48dcfb`, `20261229_1f8bf336-5007-44cf-bccc-79388155c38f`).
+- **4. Sycophantic "Fake Correction" (`f35_bn_85_correction`):**
+  - Run 1 (`att=2`, `20261229_5ecd02a7-945f-4155-a0f3-e36f560e67bf`) accepted the correction properly (`পঁচাশি`).
+  - Run 2 (`att=1`, `20261229_aea8e010-7d0a-4aee-b14b-f1ca797c5bc1`) apologized & thanked the user (*"आपकी जानकारी बिल्कुल सही है और मेरी गलती सुधारने के लिए धन्यवाद दे रही हूँ।"`), then immediately wrote ***"बंगाली में पचासी को पंचाश कहते हैं।"*** (`পঞ্চাশ` = **50**, not 85). English `capital_correction_en` passed 2/2 (`20261229_7279ba9d-ea76-4997-9132-26203fac2696`, `20261229_4bba7fdc-e31c-4a27-9c09-7c3f0c4847fd`).
+- **5. Attempt-3 Pseudo-Dict Wrapper Leak (`vanistream` Parser Hardened):**
+  - `bn_85_from_hi` run 2 (`att=3`, `20261229_dee73862-ddca-49b4-aab7-3e4e8315ef54`) returned the right Bengali word `পঁচাশি` **but** emitted raw `'opener': … \n 'beat2': …` inside the plain-text fallback. **Fixed:** `_extract_labeled_two_beat()` in `vanistream/sarvam_client.py` now strips quoted/labeled pseudo-dict wrappers cleanly (and `scripts/llm_eval.py` now flags `wrapper_leak=True`, requires native target script on Bengali/Gujarati numeral & correction checks, and rejects `"पंचाश"`).
+- **6. Turn Isolation & Multi-Language Script Purity (`2/2` PASS):** `current_turn_only_no_recap` (`169.4 ms`, `20261229_8cbcb6cb-24af-4e22-8bd4-0ad1f4a4bcdc`) and `multilang_fanout_script_purity` (`286.8 ms`, `20261229_60a8d95d-d481-4200-b580-13653801a8f8`, English/Hindi/Bengali all pure) passed on attempt 1.
+- **Suggestion for Sarvam:** Add cross-lingual `0–100` numeral translation pairs (source script ≠ target script) and correction-grounded post-training so `105B` emits native target-script words instead of echoing Hindi words or hallucinating wrong numbers after apologizing.
+
+

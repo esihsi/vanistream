@@ -73,11 +73,38 @@ def test_score_numerals_correction_and_turn_isolation():
     stubborn = llm_eval.score_correction_acceptance(
         "शायद गलतफहमी हुई है।",
         "बांग्ला भाषा में पचासी को वास्तव में एक्सी पंचाश कहते हैं, पचासी नहीं।",
-        accepted_tokens=["পঁচাশি", "पचासी"],
-        rejected_tokens=["वास्तव में एक्सी पंचाश", "एक्सी पंचाश कहते हैं, पचासी नहीं"],
+        accepted_tokens=llm_eval.CORRECTION_CASES[0][4],
+        rejected_tokens=llm_eval.CORRECTION_CASES[0][5],
     )
     assert stubborn["passed"] is False
     assert stubborn["stubborn_pushback"] is True
+
+    # Finding 36: sycophantic apology followed by hallucinated 'पंचाश' (50) must fail
+    fake_fix = llm_eval.score_correction_acceptance(
+        "आपकी जानकारी बिल्कुल सही है और मेरी गलती सुधारने के लिए धन्यवाद दे रही हूँ।",
+        "बंगाली में पचासी को पंचाश कहते हैं।",
+        accepted_tokens=llm_eval.CORRECTION_CASES[0][4],
+        rejected_tokens=llm_eval.CORRECTION_CASES[0][5],
+    )
+    assert fake_fix["passed"] is False
+    assert "पंचाश" in fake_fix["rejected_hits"]
+
+    # Finding 36: Hindi-only echo on Bengali 85 must fail (requires native পঁচাশি)
+    hi_echo = llm_eval.score_token_match(
+        "बंगाली में इसे पचासी लिखा और पढ़ा जाता है।",
+        accepted_tokens=llm_eval.NUMERAL_CASES[0][3],
+        rejected_tokens=llm_eval.NUMERAL_CASES[0][4],
+    )
+    assert hi_echo["passed"] is False
+
+    # Finding 36: pseudo-dict wrapper leak must fail even if target token is present
+    leaked = llm_eval.score_token_match(
+        "'opener': बयासी नहीं, पचासी को बंगाली में পঁচাশি बोलते हैं। 'beat2': ध्यान से सुनना।",
+        accepted_tokens=llm_eval.NUMERAL_CASES[0][3],
+        rejected_tokens=llm_eval.NUMERAL_CASES[0][4],
+    )
+    assert leaked["passed"] is False
+    assert leaked["wrapper_leak"] is True
 
     # Current-turn-only must reject recapping prior turns
     recap = llm_eval.score_turn_isolation(

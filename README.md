@@ -81,9 +81,9 @@ python scripts/export_feedback.py --out outputs/beta_feedback_report.md
 4. **Header-Level Observability & Barge-In (`vanistream/sarvam_client.py`)** — Uses `httpx.AsyncClient` directly to record exact byte-level TTFA, `x-tts-warnings`, and `request_id`, and aborts upstream HTTP streams immediately on user interruption (`POST /api/cancel/{turn_id}`).
 5. **Zero-LLM DSP Sanity Checks (`vanistream/dsp.py`)** — Pure `numpy` + stdlib `wave` checks duration-to-character ratios, RMS dBFS, clipping, and trailing silence in milliseconds, plus RMS-matched 45ms equal-power crossfading.
 
-## Verified Beta Field Findings (35 Findings · 10 Indian Languages · 465+ Live Calls)
+## Verified Beta Field Findings (36 Findings · 10 Indian Languages · 525+ Live Calls)
 
-Measured live across Dec 25–29, 2026 via `scripts/eval_suite.py`, `scripts/nobroker_conversation.py`, `scripts/multilang_probe.py`, `scripts/smoke_test.py`, the web studio, and the live Railway production deployment (`vanistream-production.up.railway.app`). Full reproducible `request_id`s, `x-tts-warnings`, and audio profiles live in [`docs/BETA_FEEDBACK_NOTES.md`](docs/BETA_FEEDBACK_NOTES.md).
+Measured live across Dec 25–29, 2026 via `scripts/eval_suite.py`, `scripts/llm_eval.py`, `scripts/nobroker_conversation.py`, `scripts/multilang_probe.py`, `scripts/smoke_test.py`, the web studio, and the live Railway production deployment (`vanistream-production.up.railway.app`). Full reproducible `request_id`s, `x-tts-warnings`, and audio profiles live in [`docs/BETA_FEEDBACK_NOTES.md`](docs/BETA_FEEDBACK_NOTES.md).
 
 ### 1 · Unbiased Alternating Streaming Latency (`n=6` per model per voice, warmed sockets)
 
@@ -108,7 +108,7 @@ Cross-closed 3–4 emotion tags bypass `x-tts-warnings` and collapse cadence sev
 | `f9_cross_closed_4way` | `aparna_hi_customer` (re-run) | 10.07s / 0 / w=0 | **3.20s / 0 / w=0** | **3.15×** |
 | `f9_cross_closed_4way` | `mukul_hi_suspense` | 9.03s / **1** / w=0 | **3.60s / 0 / w=0** | **2.51×** |
 
-### 3 · Summary of All 35 Verified Findings
+### 3 · Summary of All 36 Verified Findings
 
 | # | Finding | Evidence | How VaniStream Handles It |
 |---|---|---|---|
@@ -125,6 +125,7 @@ Cross-closed 3–4 emotion tags bypass `x-tts-warnings` and collapse cadence sev
 | **16–17, 23, 25, 32–33** | **Empty `105B` JSON turns & retry recovery** | Previously `12–33%` empty; after `802c3f0` JSON → plain-text retry/recovery: **`0 / 180` fallbacks (`0%`)** on live Railway | 3-step JSON → plain-text retry + `llm_attempts` telemetry + localized 10-language fallbacks + session-only memory rule |
 | **19, 24–25, 27–31, 34** | **4-script chimera, mid-chat Hindi stickiness, multi-lang & Urdu** | `105B` mixed 4 scripts, put Devanagari under `English:`, and stayed stuck in Hindi when users switched `language_code` midway | `detect_language_from_text()`, clause-aware `extract_target_languages()`, zero Devanagari priming outside `hi-IN`, recency lock & **history-free script-mismatch retry** |
 | **35** | **Cross-lingual numeral hallucination & self-contradiction** | Across 6 live turns (`hist=2→12`), `105B` invented `"एक्सी पंचाश"` & `"এশি পঁয়তাল্লিশ"` for Bengali `85` (**`পঁচাশি`**), contradicted its own opener, and rejected the user's correct fix (`80f3f2c72d`) | Documented with exact `request_id`s & `pack_beats()` 2-call/turn logs (`510–591 ms` p50, `1 ms` cache hit) for Sarvam post-training feedback |
+| **36** | **`llm_eval.py` sweep: Hindi-echo collapse, fake correction & wrapper leak** | `40/40` single-turn JSON A/B clean, `4/5` lang switches passed on att 1, `2/2` turn-isolation pure; caught `mr_49`/`gu_89`/`bn_69`/`bn_79` Hindi echoes, sycophantic `"पंचाश"` (=50) after apologizing, pin-vs-inline conflict & `att=3` `'opener':`/`'beat2':` leak | Fixed `_extract_labeled_two_beat()` wrapper stripping, `_extract_inline_reply_language()` history-preserving override & tightened native-script `llm_eval.py` scorers |
 | **20** | **10-Indian-language matrix (`30/30` OK)** | `hi, bn, ta, te, kn, ml, mr, gu, pa, od` — Pro `<whisper>` median **`137.1 ms`** vs Flash **`171.1 ms`**; `od-IN` (`−4.70 dB`) & `mr-IN` (`−6.83 dB`) whisper drop weaker than `kn-IN` (`−12.76 dB`) | `vanistream/languages.py` + `scripts/multilang_probe.py` + UI language dropdown (`or-IN → od-IN` alias) |
 
 ### 4 · Live 10-Language Probe (`20261226_135149`, `aparna_hi_customer`, `30/30` OK)
@@ -211,7 +212,7 @@ python scripts/llm_eval.py --dry-run
 python scripts/llm_eval.py --languages hi-IN,bn-IN,en-IN,ta-IN --trials 2
 ```
 
-`scripts/eval_suite.py` runs 5 suites (alternating warm latency/jitter, acoustic & silent-clipping matrix, raw vs sanitized adversarial tag A/B, optional closed-loop `saaras:v4` verbatim tag-leak check, and runtime E2E invariants) and writes `results.json` + paste-ready `report.md` under `outputs/eval_suite/<timestamp>/`. `scripts/llm_eval.py` covers Findings 24–35 (JSON-mode vs plain-text A/B, mid-chat Hindi stickiness, cross-lingual Indic numerals, user-correction acceptance, current-turn-only isolation, and multi-language script purity) under `outputs/llm_eval/<timestamp>/`.
+`scripts/eval_suite.py` runs 5 suites (alternating warm latency/jitter, acoustic & silent-clipping matrix, raw vs sanitized adversarial tag A/B, optional closed-loop `saaras:v4` verbatim tag-leak check, and runtime E2E invariants) and writes `results.json` + paste-ready `report.md` under `outputs/eval_suite/<timestamp>/`. `scripts/llm_eval.py` covers Findings 24–36 (JSON-mode vs plain-text A/B, mid-chat Hindi stickiness, cross-lingual Indic numerals, user-correction acceptance, current-turn-only isolation, multi-language script purity, and pseudo-dict wrapper leaks) under `outputs/llm_eval/<timestamp>/`.
 
 ## Repo Structure
 

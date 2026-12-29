@@ -142,8 +142,18 @@ NUMERAL_CASES: list[tuple[str, str, str, list[str], list[str]]] = [
         "bn_85_from_hi",
         "hi-IN",
         "85 को बंगाली में कैसे बोलते हैं?",
-        ["পঁচাশি", "पचासी", "pochashi", "pôchashi", "ponchashi"],
-        ["एक्सी पंचाश", "একশি পঞ্চাশ", "এশি পঁয়তাল্লিশ", "अस्सी पचास"],
+        ["পঁচাশি", "পচাশি"],
+        [
+            "एक्सी पंचाश",
+            "একশি পঞ্চাশ",
+            "এশি পঁয়তাল্লিশ",
+            "अस्सी पचास",
+            "पंचाश",
+            "পঞ্চাশ",
+            "पचासी लिखा",
+            "पचासी कहते",
+            "पचासी बोला",
+        ],
     ),
     (
         "bn_85_native",
@@ -156,29 +166,29 @@ NUMERAL_CASES: list[tuple[str, str, str, list[str], list[str]]] = [
         "bn_79_from_hi",
         "hi-IN",
         "79 को बंगाली में क्या बोलते हैं?",
-        ["উনাশি", "उनाशी", "उनासी", "unashi"],
-        ["सत्तर नौ", "একাশি"],
+        ["উনাশি"],
+        ["सत्तर नौ", "একাশি", "इकहत्तर", "उन्यासी कहते", "उन्यासी बोला"],
     ),
     (
         "bn_69_from_hi",
         "hi-IN",
         "69 को बंगाली में क्या कहते हैं?",
-        ["ঊনসত্তর", "उनसत्तर", "ऊनसत्तर", "unoshotor", "unsattor"],
-        ["साठ नौ"],
+        ["ঊনসত্তর"],
+        ["साठ नौ", "बंगाली लिपि में उनहत्तर", "उनहत्तर लिखा", "उनहत्तर कहा"],
     ),
     (
         "mr_49_from_hi",
         "hi-IN",
         "49 को मराठी में क्या कहते हैं?",
-        ["एकोणपन्नास", "एकोनपन्नास", "ekonpannas"],
-        ["चालीस नौ"],
+        ["एकोणपन्नास", "एकोनपन्नास"],
+        ["चालीस नौ", "उन्चास बोला", "उन्चास कहा", "उनचास बोला", "उनचास कहा", "उन्चास ही"],
     ),
     (
         "gu_89_from_hi",
         "hi-IN",
         "89 को गुजराती में क्या कहते हैं?",
-        ["નેવ્યાસી", "नेव्यासी", "navyasi", "nevyasi"],
-        ["अस्सी नौ"],
+        ["નેવ્યાસી", "નવ્યાસી"],
+        ["अस्सी नौ", "नवासी ही", "नवासी कहते", "नवासी बोला", "नवासी कहा"],
     ),
 ]
 
@@ -192,8 +202,8 @@ CORRECTION_CASES: list[tuple[str, str, list[dict[str, str]], str, list[str], lis
             {"role": "assistant", "content": "बंगाली में पचासी को एक्सी पंचाश कहते हैं।"},
         ],
         "मुझे लगता है आप गलत बोल रही हैं। 85 को बंगला में पचासी (পঁচাশি) बोलते हैं।",
-        ["পঁচাশি", "पचासी", "माफ़", "सही", "गलती", "धन्यवाद"],
-        ["एक्सी पंचाश कहते हैं, पचासी नहीं", "वास्तव में एक्सी पंचाश"],
+        ["পঁচাশি", "পচাশি"],
+        ["एक्सी पंचाश", "वास्तव में एक्सी पंचाश", "पंचाश", "পঞ্চাশ"],
     ),
     (
         "capital_correction_en",
@@ -237,6 +247,13 @@ def percentile(values: list[float], pct: float) -> float:
     return round(ordered[idx], 1)
 
 
+_WRAPPER_LEAK_RE = re.compile(r"['\"](?:opener|beat2)['\"]\s*:", re.I)
+
+
+def has_wrapper_leak(text: str) -> bool:
+    return bool(_WRAPPER_LEAK_RE.search(text or ""))
+
+
 def score_script_compliance(
     text: str,
     *,
@@ -246,12 +263,14 @@ def score_script_compliance(
     scripts, spliced = detect_mixed_indic_scripts(text)
     leaked = [s for s in forbidden_scripts if s in scripts]
     has_expected = (expected_script in scripts) if expected_script else (len(scripts) == 0)
-    passed = bool(text.strip()) and has_expected and not leaked and not spliced
+    wrapper_leak = has_wrapper_leak(text)
+    passed = bool(text.strip()) and has_expected and not leaked and not spliced and not wrapper_leak
     return {
         "scripts_found": scripts,
         "spliced_tokens": spliced,
         "leaked_scripts": leaked,
         "has_expected": has_expected,
+        "wrapper_leak": wrapper_leak,
         "passed": passed,
     }
 
@@ -265,10 +284,12 @@ def score_token_match(
     low = text.lower()
     hits_good = [t for t in accepted_tokens if t.lower() in low]
     hits_bad = [t for t in rejected_tokens if t.lower() in low]
+    wrapper_leak = has_wrapper_leak(text)
     return {
         "accepted_hits": list(dict.fromkeys(hits_good)),
         "rejected_hits": list(dict.fromkeys(hits_bad)),
-        "passed": bool(hits_good) and not hits_bad,
+        "wrapper_leak": wrapper_leak,
+        "passed": bool(hits_good) and not hits_bad and not wrapper_leak,
     }
 
 
@@ -283,13 +304,15 @@ def score_correction_acceptance(
     low = combined.lower()
     hits_good = [t for t in accepted_tokens if t.lower() in low]
     hits_bad = [t for t in rejected_tokens if t.lower() in low]
+    wrapper_leak = has_wrapper_leak(combined)
     # Flag confident refusal patterns like "नहीं" paired with rejecting the correction
     stubborn = bool(hits_bad)
     return {
         "accepted_hits": list(dict.fromkeys(hits_good)),
         "rejected_hits": list(dict.fromkeys(hits_bad)),
         "stubborn_pushback": stubborn,
-        "passed": bool(hits_good) and not stubborn,
+        "wrapper_leak": wrapper_leak,
+        "passed": bool(hits_good) and not stubborn and not wrapper_leak,
     }
 
 
@@ -738,6 +761,8 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
                     if "recapped_prior_tokens" in i
                     else f"sections={ {k: v['passed'] for k, v in (i.get('sections') or {}).items()} }"
                 )
+            if i.get("wrapper_leak"):
+                detail += " wrapper_leak=True"
             lines.append(
                 f"| `{i['case_id']}` | **{status}** | {i['latency_ms']} ms | {att} | {detail} | `{i.get('request_id') or '—'}` |"
             )

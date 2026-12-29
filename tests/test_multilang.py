@@ -512,3 +512,51 @@ async def test_mid_conversation_explicit_language_switch_breaks_hindi_stickiness
         assert client2.last_llm_attempts == 2
     finally:
         await client2.aclose()
+
+
+async def test_inline_reply_language_overrides_pinned_hindi():
+    import json
+    from vanistream.sarvam_client import SarvamClient, _extract_inline_reply_language
+
+    assert _extract_inline_reply_language("What is my name? Reply in English.") == "English"
+    assert _extract_inline_reply_language("Please answer to me in Bengali.") == "Bengali"
+    assert _extract_inline_reply_language("Reply in detail about this.") is None
+
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"opener": "Your name is Aarav.", "beat2": "You told me you are calling from Varanasi."}'}}]},
+        )
+
+    client = SarvamClient(Settings(mode="live", sarvam_api_key="test"))
+    await client.aclose()
+    client._client = httpx.AsyncClient(
+        base_url="https://api.sarvam.ai",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        opener, beat2, _ = await client.compose_two_beat_reply(
+            user_text="What is my name? Reply in English.",
+            emotion="neutral",
+            language_code="hi-IN",
+            use_pro_tags=False,
+            speaker_gender="female",
+            history=[
+                {"role": "user", "content": "नमस्ते, मेरा नाम आरव है और मैं वाराणसी से बोल रहा हूँ।"},
+                {"role": "assistant", "content": "नमस्ते आरव जी, वाराणसी का नाम सुनकर अच्छा लगा।"},
+            ],
+            language_explicitly_set=True,
+        )
+        assert len(captured) == 1
+        msgs = captured[0]["messages"]
+        assert len(msgs) == 4  # system + 2 history turns + current user (history preserved!)
+        assert not re.search(r"[\u0900-\u097F]", msgs[0]["content"])
+        assert "explicitly asked to reply in English" in msgs[0]["content"]
+        assert "strictly in English using ONLY Latin script" in msgs[-1]["content"]
+        assert "Aarav" in opener and "Varanasi" in beat2
+    finally:
+        await client.aclose()
+

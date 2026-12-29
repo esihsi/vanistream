@@ -199,6 +199,45 @@ def resolve_assistant_tone(user_emotion: str) -> str:
 
 
 _ALT_REPLY_KEYS = ("reply", "response", "answer", "message", "text", "content", "output")
+_QUOTED_BEAT_KEY_RE = re.compile(r"['\"](?:opener|beat2)['\"]\s*:", re.I)
+
+
+def _strip_edge_quotes(text: str) -> str:
+    val = (text or "").strip().rstrip(",").strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        val = val[1:-1].strip()
+    return val
+
+
+def _extract_labeled_two_beat(text: str) -> tuple[str, str] | None:
+    """Recover (opener, beat2) when attempt-3 fallback emits pseudo-dict labels like `'opener': ... 'beat2': ...`."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return None
+    if not _QUOTED_BEAT_KEY_RE.search(cleaned) and not re.search(
+        r"(?m)^\s*opener\s*:.*^\s*beat2\s*:", cleaned, re.I | re.S
+    ):
+        return None
+    m_op = re.search(r"(?:^|[\s,{])['\"]?opener['\"]?\s*:\s*", cleaned, re.I)
+    m_b2 = re.search(r"(?:^|[\s,\n])['\"]?beat2['\"]?\s*:\s*", cleaned, re.I)
+    if m_op and m_b2 and m_op.start() < m_b2.start():
+        prefix = cleaned[: m_op.start()].strip(" ,{}\n\t")
+        op_body = _strip_edge_quotes(cleaned[m_op.end() : m_b2.start()])
+        b2_body = _strip_edge_quotes(cleaned[m_b2.end() :].rstrip("}").strip())
+        if prefix:
+            combined_b2 = " ".join(p for p in (op_body, b2_body) if p).strip()
+            return prefix, combined_b2
+        return op_body, b2_body
+    # Strip any stray single labeled key wrapper (e.g. `'beat2': ...` or `'opener': ...`)
+    stripped = re.sub(
+        r"(?:^|(?<=\s)|(?<=\n))['\"]?(?:opener|beat2)['\"]?\s*:\s*",
+        "",
+        cleaned,
+        flags=re.I,
+    ).strip()
+    if stripped != cleaned:
+        return _split_plain_two_beat(stripped)
+    return None
 
 
 def _split_plain_two_beat(text: str) -> tuple[str, str]:
@@ -227,14 +266,25 @@ def _parse_two_beat_json(content: str) -> tuple[str, str]:
             try:
                 parsed = json.loads(match.group(0))
             except Exception:
-                return _split_plain_two_beat(cleaned)
+                labeled = _extract_labeled_two_beat(cleaned)
+                return labeled if labeled is not None else _split_plain_two_beat(cleaned)
         else:
-            return _split_plain_two_beat(cleaned)
+            labeled = _extract_labeled_two_beat(cleaned)
+            return labeled if labeled is not None else _split_plain_two_beat(cleaned)
     if not isinstance(parsed, dict):
         return _split_plain_two_beat(str(parsed))
     opener = str(parsed.get("opener") or "").strip()
     beat2 = str(parsed.get("beat2") or "").strip()
     if opener or beat2:
+        # Guard against JSON beat values that themselves echo `'opener':`/`'beat2':`
+        if _QUOTED_BEAT_KEY_RE.search(beat2) and not _QUOTED_BEAT_KEY_RE.search(opener):
+            cleaned_b2 = _extract_labeled_two_beat(beat2)
+            if cleaned_b2 is not None:
+                beat2 = " ".join(p for p in cleaned_b2 if p).strip()
+        if _QUOTED_BEAT_KEY_RE.search(opener):
+            cleaned_op = _extract_labeled_two_beat(opener)
+            if cleaned_op is not None:
+                opener = " ".join(p for p in cleaned_op if p).strip()
         return opener, beat2
     # Recover alternate keys if Sarvam 105B drifted off-schema
     for key in _ALT_REPLY_KEYS:
@@ -367,6 +417,34 @@ def extract_target_languages(user_text: str) -> list[str]:
                     _add(_find_lang_names(clause))
 
     return sorted(targets, key=lambda name: (0 if name == "English" else 1, name))
+
+
+_INLINE_LANG_TO_CODE: dict[str, str] = {
+    "English": "en-IN",
+    "Hindi": "hi-IN",
+    "Bengali": "bn-IN",
+    "Marathi": "mr-IN",
+    "Gujarati": "gu-IN",
+    "Punjabi": "pa-IN",
+    "Tamil": "ta-IN",
+    "Telugu": "te-IN",
+    "Kannada": "kn-IN",
+    "Malayalam": "ml-IN",
+    "Odia": "od-IN",
+}
+_INLINE_REPLY_RE = re.compile(
+    r"\b(?:reply|speak|answer|write)\s+(?:to\s+me\s+)?in\s+([a-zA-Z]+(?:\s+[a-zA-Z]+)?)",
+    re.I,
+)
+
+
+def _extract_inline_reply_language(user_text: str) -> str | None:
+    """Return canonical language name when user explicitly asks to reply/speak/answer/write in a language."""
+    for m in _INLINE_REPLY_RE.finditer(user_text or ""):
+        names = _find_lang_names(m.group(1))
+        if names:
+            return names[0]
+    return None
 
 
 class SarvamClient:
@@ -507,10 +585,22 @@ class SarvamClient:
         except ValueError:
             canon_lang = language_code
             spec = None
-        gender_rule = _gender_prompt_rule(speaker_gender, canon_lang)
         target_langs = extract_target_languages(user_text)
         multi_lang_translate = len(target_langs) >= 2
         single_target = target_langs[0] if len(target_langs) == 1 else None
+        inline_reply_lang = (
+            _extract_inline_reply_language(user_text)
+            if not (system_prompt_override or multi_lang_translate or single_target)
+            else None
+        )
+        inline_lang_code = _INLINE_LANG_TO_CODE.get(inline_reply_lang) if inline_reply_lang else None
+        inline_script = (
+            _TRANSLATION_SCRIPT_MAP.get(inline_reply_lang, "native")
+            if inline_reply_lang
+            else None
+        )
+        prompt_lang = inline_lang_code or ("en-IN" if inline_reply_lang else canon_lang)
+        gender_rule = _gender_prompt_rule(speaker_gender, prompt_lang)
         if system_prompt_override:
             system_prompt = system_prompt_override
         elif multi_lang_translate:
@@ -609,7 +699,21 @@ class SarvamClient:
                     f"Target tone: {en_tone}."
                 )
         else:
-            if spec and spec.code != "en-IN":
+            if inline_reply_lang:
+                if inline_reply_lang == "English":
+                    lang_rule = (
+                        "CRITICAL LANGUAGE & SCRIPT LOCK: The user explicitly asked to reply in English. "
+                        "Respond strictly in English using ONLY Latin script (no Devanagari or other Indic scripts), "
+                        "even if earlier turns in history used another language. "
+                    )
+                else:
+                    lang_rule = (
+                        f"CRITICAL LANGUAGE & SCRIPT LOCK: The user explicitly asked to reply in {inline_reply_lang}. "
+                        f"Respond strictly in {inline_reply_lang} using ONLY {inline_script} script "
+                        "(never mix characters from other Indic scripts inside a sentence or word — no cross-script chimeras), "
+                        "even if earlier turns in history used another language. "
+                    )
+            elif spec and spec.code != "en-IN":
                 if language_explicitly_set:
                     # Client pinned a language: enforce a hard script lock so the
                     # model never drifts away from the requested language.
@@ -649,7 +753,7 @@ class SarvamClient:
                         "write both 'opener' and 'beat2' directly in that requested language and script. "
                         f"Otherwise, respond in natural code-mixed style matching language_code='{canon_lang}'. "
                     )
-            if canon_lang == "hi-IN":
+            if prompt_lang == "hi-IN":
                 identity_rule = (
                     "if the user calls you 'वाणी जी' or 'बुलबुल', know they are addressing YOU and NEVER address the user back as 'वाणी जी' or 'बुलबुल' (address the user as 'आप'). "
                 )
@@ -690,16 +794,21 @@ class SarvamClient:
                     messages.append({"role": role, "content": content})
                     has_history_msgs = True
         if has_history_msgs:
-            target_lock = (
-                f" in {spec.name} ({canon_lang}) using ONLY {spec.script_name} script (unless explicitly asked for another language)"
-                if (language_explicitly_set and spec is not None)
-                else ""
-            )
+            if inline_reply_lang:
+                target_lock = f" strictly in {inline_reply_lang} using ONLY {inline_script} script"
+            elif language_explicitly_set and spec is not None:
+                target_lock = f" in {spec.name} ({canon_lang}) using ONLY {spec.script_name} script (unless explicitly asked for another language)"
+            else:
+                target_lock = ""
             final_user_content = (
                 f"Reply ONLY to this current user message{target_lock}. "
                 "Treat all earlier messages strictly as background context — "
                 "do NOT re-answer, repeat, or recap previous turns"
-                + (", and do NOT stay stuck in an earlier turn's language" if language_explicitly_set else "")
+                + (
+                    ", and do NOT stay stuck in an earlier turn's language"
+                    if (language_explicitly_set or inline_reply_lang)
+                    else ""
+                )
                 + f".\n\nCurrent message:\n{user_text}"
             )
         else:

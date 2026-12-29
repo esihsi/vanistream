@@ -249,3 +249,33 @@ def test_105b_alternate_keys_plaintext_retry_and_full_history():
     asyncio.run(check_retries())
 
 
+def test_parse_two_beat_json_strips_pseudo_dict_wrappers():
+    from vanistream.sarvam_client import _parse_two_beat_json
+
+    # Finding 36 replay (20261229_dee73862-ddca-49b4-aab7-3e4e8315ef54)
+    raw = (
+        "मैं आपको इस संख्या का सही बंगाली उच्चारण बता रही हूँ। "
+        "'opener': बयासी नहीं, पचासी को बंगाली में পঁচাশি बोलते हैं।\n"
+        "'beat2': इस शब्द का उच्चारण थोड़ा अलग होता है, इसलिए ध्यान से सुनना।"
+    )
+    op, b2 = _parse_two_beat_json(raw)
+    assert "'opener':" not in op and "'opener':" not in b2
+    assert "'beat2':" not in op and "'beat2':" not in b2
+    assert "मैं आपको इस संख्या" in op
+    assert "পঁচাশি" in b2 and "इस शब्द का उच्चारण" in b2
+
+    # Single-quoted Python-style pseudo-dict
+    op2, b2_2 = _parse_two_beat_json("{'opener': 'Hello there.', 'beat2': 'How can I help?'}")
+    assert op2 == "Hello there." and b2_2 == "How can I help?"
+
+    # JSON beat2 that embeds pseudo-dict labels
+    op3, b2_3 = _parse_two_beat_json(
+        '{"opener": "One moment.", "beat2": "\'opener\': First line. \'beat2\': Second line."}'
+    )
+    assert op3 == "One moment."
+    assert "'opener':" not in b2_3 and "'beat2':" not in b2_3
+    assert "First line." in b2_3 and "Second line." in b2_3
+
+    # Normal English prose with unquoted 'opener:' must remain untouched
+    op4, b2_4 = _parse_two_beat_json("The opener: a warm greeting. Enjoy your day.")
+    assert op4 == "The opener: a warm greeting." and b2_4 == "Enjoy your day."
