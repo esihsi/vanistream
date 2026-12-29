@@ -205,9 +205,13 @@ python scripts/eval_suite.py --mode full --speakers aparna_hi_customer,mukul_hi_
 # Multi-mood 8-turn NoBroker conversation runner (full logs, JSONL traces, stitched WAVs)
 python scripts/nobroker_conversation.py --dry-run --mode quick
 python scripts/nobroker_conversation.py --speakers aparna_hi_customer --verify-stt
+
+# 105B multi-turn, JSON-mode A/B, language-switch, Indic numeral & correction evals
+python scripts/llm_eval.py --dry-run
+python scripts/llm_eval.py --languages hi-IN,bn-IN,en-IN,ta-IN --trials 2
 ```
 
-`scripts/eval_suite.py` runs 5 suites (alternating warm latency/jitter, acoustic & silent-clipping matrix, raw vs sanitized adversarial tag A/B, optional closed-loop `saaras:v4` verbatim tag-leak check, and runtime E2E invariants) and writes `results.json` + paste-ready `report.md` under `outputs/eval_suite/<timestamp>/`.
+`scripts/eval_suite.py` runs 5 suites (alternating warm latency/jitter, acoustic & silent-clipping matrix, raw vs sanitized adversarial tag A/B, optional closed-loop `saaras:v4` verbatim tag-leak check, and runtime E2E invariants) and writes `results.json` + paste-ready `report.md` under `outputs/eval_suite/<timestamp>/`. `scripts/llm_eval.py` covers Findings 24–35 (JSON-mode vs plain-text A/B, mid-chat Hindi stickiness, cross-lingual Indic numerals, user-correction acceptance, current-turn-only isolation, and multi-language script purity) under `outputs/llm_eval/<timestamp>/`.
 
 ## Repo Structure
 
