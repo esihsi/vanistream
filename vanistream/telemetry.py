@@ -39,6 +39,7 @@ class TurnTelemetry:
     tags_used: list[str] = field(default_factory=list)
     runway_margin_ms: float | None = None  # flash_opener_duration_ms - pro_ttfa_ms
     user_id: str = "legacy"
+    llm_attempts: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -120,6 +121,7 @@ class TelemetryStore:
         cancelled_count = sum(1 for e in events if e.cancelled)
         cache_hits = sum(1 for e in events if e.cache_hit_opener or e.cache_hit_pro)
         unique_users = len({e.user_id for e in events})
+        llm_retry_turns = sum(1 for e in events if e.llm_attempts > 1)
 
         return {
             "total_turns": len(events),
@@ -137,6 +139,7 @@ class TelemetryStore:
             "warnings_logged": warning_count,
             "anomalies_logged": anomaly_count,
             "unique_users": unique_users,
+            "llm_retry_turns": llm_retry_turns,
         }
 
     def export_feedback_markdown(self, *, user_id: str | None = None) -> str:

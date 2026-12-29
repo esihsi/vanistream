@@ -159,17 +159,28 @@ def infer_speaker_gender(speaker: str | None, override: str = "auto") -> str | N
     return None
 
 
-def _gender_prompt_rule(gender: str | None) -> str:
+def _gender_prompt_rule(gender: str | None, language_code: str = "hi-IN") -> str:
+    is_hi = language_code == "hi-IN"
     if gender == "female":
+        if is_hi:
+            return (
+                "IMPORTANT: The speaker voice is FEMALE. Always use feminine first-person grammar "
+                "for self-reference (e.g., in Hindi: 'बता रही हूँ', 'सुन रही थी', 'गई', 'करती हूँ', "
+                "'रखती हूँ'). NEVER use masculine self-referential forms like 'रहा हूँ', 'था', or 'गया'. "
+            )
         return (
             "IMPORTANT: The speaker voice is FEMALE. Always use feminine first-person grammar "
-            "for self-reference (e.g., in Hindi: 'बता रही हूँ', 'सुन रही थी', 'गई', 'करती हूँ', "
-            "'रखती हूँ'). NEVER use masculine self-referential forms like 'रहा हूँ', 'था', or 'गया'. "
+            "for self-reference whenever the target language marks gender. "
         )
     if gender == "male":
+        if is_hi:
+            return (
+                "IMPORTANT: The speaker voice is MALE. Always use masculine first-person grammar "
+                "for self-reference (e.g., in Hindi: 'बता रहा हूँ', 'सुन रहा था', 'गया', 'करता हूँ'). "
+            )
         return (
             "IMPORTANT: The speaker voice is MALE. Always use masculine first-person grammar "
-            "for self-reference (e.g., in Hindi: 'बता रहा हूँ', 'सुन रहा था', 'गया', 'करता हूँ'). "
+            "for self-reference whenever the target language marks gender. "
         )
     return ""
 
@@ -376,6 +387,7 @@ class SarvamClient:
         self.last_prism_request_id: str | None = None
         self.last_llm_request_id: str | None = None
         self.last_llm_empty_diag: dict[str, Any] | None = None
+        self.last_llm_attempts: int = 0
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -488,14 +500,14 @@ class SarvamClient:
             )
         else:
             tag_instruction = "Write 'beat2' (1-2 crisp sentences, under 240 chars) in a natural, conversational tone with NO emotion tags."
-        gender_rule = _gender_prompt_rule(speaker_gender)
-        from .languages import LANGUAGE_BY_CODE, normalize_language_code
+        from .languages import LANGUAGE_BY_CODE, detect_mixed_indic_scripts, normalize_language_code
         try:
             canon_lang = normalize_language_code(language_code)
             spec = LANGUAGE_BY_CODE.get(canon_lang)
         except ValueError:
             canon_lang = language_code
             spec = None
+        gender_rule = _gender_prompt_rule(speaker_gender, canon_lang)
         target_langs = extract_target_languages(user_text)
         multi_lang_translate = len(target_langs) >= 2
         single_target = target_langs[0] if len(target_langs) == 1 else None
@@ -605,9 +617,9 @@ class SarvamClient:
                         "If the user explicitly asks to translate, explain, or reply in a specific language or dialect, "
                         "that request takes ABSOLUTE PRIORITY over both language_code and prior history turns — "
                         "write both 'opener' and 'beat2' directly in that requested language and script, never just promising to translate in another language. "
-                        f"Otherwise, CRITICAL LANGUAGE & SCRIPT LOCK: Respond in {spec.name} ({canon_lang}) using ONLY {spec.script_name} script "
+                        f"Otherwise, CRITICAL LANGUAGE & SCRIPT LOCK: Respond strictly in {spec.name} ({canon_lang}) using ONLY {spec.script_name} script "
                         "(never mix characters from other Indic scripts inside a sentence or word — no cross-script chimeras), "
-                        "even if earlier turns in history used a different language/script. "
+                        "even if earlier turns in history used Hindi or a different language/script. "
                     )
                 else:
                     # Language was auto-detected from the user's text / history.
@@ -622,28 +634,49 @@ class SarvamClient:
                         "(never mix characters from other Indic scripts inside a sentence or word — no cross-script chimeras). "
                     )
             else:
-                lang_rule = (
-                    "If the user explicitly asks to translate, explain, or reply in a specific language or dialect, "
-                    "that request takes ABSOLUTE PRIORITY over both language_code and prior history turns — "
-                    "write both 'opener' and 'beat2' directly in that requested language and script. "
-                    f"Otherwise, respond in natural code-mixed style matching language_code='{canon_lang}'. "
+                if language_explicitly_set:
+                    lang_rule = (
+                        "If the user explicitly asks to translate, explain, or reply in a specific language or dialect, "
+                        "that request takes ABSOLUTE PRIORITY over both language_code and prior history turns — "
+                        "write both 'opener' and 'beat2' directly in that requested language and script. "
+                        f"Otherwise, CRITICAL LANGUAGE & SCRIPT LOCK: Respond strictly in English ({canon_lang}) using ONLY Latin script "
+                        "(no Devanagari or other Indic scripts), even if earlier turns in history used Hindi or another language. "
+                    )
+                else:
+                    lang_rule = (
+                        "If the user explicitly asks to translate, explain, or reply in a specific language or dialect, "
+                        "that request takes ABSOLUTE PRIORITY over both language_code and prior history turns — "
+                        "write both 'opener' and 'beat2' directly in that requested language and script. "
+                        f"Otherwise, respond in natural code-mixed style matching language_code='{canon_lang}'. "
+                    )
+            if canon_lang == "hi-IN":
+                identity_rule = (
+                    "if the user calls you 'वाणी जी' or 'बुलबुल', know they are addressing YOU and NEVER address the user back as 'वाणी जी' or 'बुलबुल' (address the user as 'आप'). "
                 )
+                memory_note = "Never claim you saved past days' chats, never label an earlier turn from this session as 'कल' (yesterday), "
+                opener_avoid = "NEVER repeat your previous turn's opener, NEVER start with boilerplate like 'जी बिल्कुल' or 'सुनिए', NEVER say 'विस्तार से बताती हूँ', "
+            else:
+                identity_rule = (
+                    "if the user calls you 'Vani' or 'Bulbul', know they are addressing YOU and never address the user by your own name. "
+                )
+                memory_note = "Never claim you saved past days' chats, never label an earlier turn from this session as 'yesterday', "
+                opener_avoid = "NEVER repeat your previous turn's opener or use repetitive filler phrases, "
             system_prompt = (
                 "You are Vani (VaniStream), a calm, helpful Indian voice assistant — NEVER confuse yourself with the user; "
-                "if the user calls you 'वाणी जी' or 'बुलबुल', know they are addressing YOU and NEVER address the user back as 'वाणी जी' or 'बुलबुल' (address the user as 'आप'). "
+                f"{identity_rule}"
                 f"{gender_rule}"
                 f"{lang_rule}"
                 "CURRENT-TURN ONLY RULE: Answer ONLY the user's latest message (the final user turn). "
                 "Use earlier conversation turns strictly as background context for references, names, or follow-ups within THIS session only — "
                 "NEVER re-answer, re-explain, re-translate, repeat, or recap earlier user turns unless the user explicitly asks you to. "
                 "You do NOT have persistent cross-day memory. "
-                "Never claim you saved past days' chats, never label an earlier turn from this session as 'कल' (yesterday), "
+                f"{memory_note}"
                 "and never pretend to play external music/audio files or sit in a studio. "
                 "NEVER act hostile, scolding, sarcastic, or threatening toward the user, even if they mention anger or sound upset. "
                 "Do NOT guess or fabricate exact historical calendar dates/weekdays, song/movie credits, live times, or astrological panchang/transit details if uncertain — state honestly when exact lookup needs a tool. "
                 "Return STRICT non-empty JSON with two string keys: 'opener' and 'beat2'. "
                 "'opener' MUST be a fresh, varied 8-16 word sentence (NO tags, ~3-4s speech) that directly reacts to the user's words — "
-                "NEVER repeat your previous turn's opener, NEVER start with boilerplate like 'जी बिल्कुल' or 'सुनिए', NEVER say 'विस्तार से बताती हूँ', "
+                f"{opener_avoid}"
                 "and NEVER parrot back the user's speech-to-text phrasing/typos verbatim. "
                 f"Target assistant tone: {target_tone}. {tag_instruction}"
             )
@@ -656,12 +689,21 @@ class SarvamClient:
                 if role in ("user", "assistant") and content:
                     messages.append({"role": role, "content": content})
                     has_history_msgs = True
-        final_user_content = (
-            "Reply ONLY to this current user message. Treat all earlier messages strictly as background context — "
-            f"do NOT re-answer, repeat, or recap previous turns.\n\nCurrent message:\n{user_text}"
-            if has_history_msgs
-            else user_text
-        )
+        if has_history_msgs:
+            target_lock = (
+                f" in {spec.name} ({canon_lang}) using ONLY {spec.script_name} script (unless explicitly asked for another language)"
+                if (language_explicitly_set and spec is not None)
+                else ""
+            )
+            final_user_content = (
+                f"Reply ONLY to this current user message{target_lock}. "
+                "Treat all earlier messages strictly as background context — "
+                "do NOT re-answer, repeat, or recap previous turns"
+                + (", and do NOT stay stuck in an earlier turn's language" if language_explicitly_set else "")
+                + f".\n\nCurrent message:\n{user_text}"
+            )
+        else:
+            final_user_content = user_text
         messages.append({"role": "user", "content": final_user_content})
         base_payload = {
             "model": self.settings.llm_model,
@@ -677,10 +719,12 @@ class SarvamClient:
         opener = ""
         beat2 = ""
         self.last_llm_empty_diag = None
+        self.last_llm_attempts = 0
         last_finish = ""
         last_len = 0
         last_keys: list[str] = []
         for idx, overrides in enumerate(attempt_specs):
+            self.last_llm_attempts = idx + 1
             req_payload = {**base_payload, **overrides}
             t0 = time.perf_counter()
             resp = await self._client.post("/v2/chat/completions", json=req_payload, timeout=25.0)
@@ -709,6 +753,66 @@ class SarvamClient:
             opener, beat2 = _parse_two_beat_json(content)
             if opener or beat2:
                 break
+        explicit_inline_switch = bool(
+            re.search(
+                r"\b(?:reply|speak|answer|write)\s+(?:to\s+me\s+)?in\s+[a-z]+",
+                user_text,
+                re.I,
+            )
+        )
+        if (
+            (opener or beat2)
+            and has_history_msgs
+            and language_explicitly_set
+            and spec is not None
+            and not single_target
+            and not multi_lang_translate
+            and not explicit_inline_switch
+            and not system_prompt_override
+        ):
+            out_scripts, _ = detect_mixed_indic_scripts(f"{opener} {beat2}")
+            script_mismatch = (
+                bool(out_scripts)
+                if spec.code == "en-IN"
+                else (bool(out_scripts) and spec.script_name not in out_scripts)
+            )
+            if script_mismatch:
+                retry_payload = {
+                    "model": self.settings.llm_model,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {
+                            "role": "user",
+                            "content": (
+                                f"CRITICAL: Respond strictly in {spec.name} ({canon_lang}) "
+                                f"using ONLY {spec.script_name} script.\n\n{user_text}"
+                            ),
+                        },
+                    ],
+                    "max_tokens": 450,
+                    "temperature": 0.4,
+                    "response_format": {"type": "json_object"},
+                }
+                self.last_llm_attempts += 1
+                t0 = time.perf_counter()
+                retry_resp = await self._client.post("/v2/chat/completions", json=retry_payload, timeout=25.0)
+                total_latency_ms += (time.perf_counter() - t0) * 1000.0
+                if retry_resp.status_code < 400:
+                    retry_data = retry_resp.json()
+                    self.last_llm_request_id = _extract_request_id(retry_resp.headers, retry_data)
+                    r_choices = retry_data.get("choices") or [{}]
+                    r_choice0 = r_choices[0] if isinstance(r_choices[0], dict) else {}
+                    r_content = str((r_choice0.get("message") or {}).get("content") or "").strip()
+                    r_opener, r_beat2 = _parse_two_beat_json(r_content)
+                    if r_opener or r_beat2:
+                        r_scripts, _ = detect_mixed_indic_scripts(f"{r_opener} {r_beat2}")
+                        r_ok = (
+                            not r_scripts
+                            if spec.code == "en-IN"
+                            else (spec.script_name in r_scripts or not r_scripts)
+                        )
+                        if r_ok:
+                            opener, beat2 = r_opener, r_beat2
         if not (opener or beat2):
             self.last_llm_empty_diag = {
                 "request_id": self.last_llm_request_id,

@@ -411,6 +411,7 @@ class VaniStreamOrchestrator:
                     history=req.history or None,
                     language_explicitly_set=language_explicit,
                 )
+                rec.llm_attempts = int(getattr(self.client, "last_llm_attempts", 0) or 0)
                 raw = f"{opener} {beat2}".strip()
                 if not raw:
                     use_pro = False
@@ -506,7 +507,8 @@ class VaniStreamOrchestrator:
 
             pro_beat_count = sum(1 for _, _, is_p in plan if is_p)
             emit({"event": "script_compiled", "turn_id": turn_id,
-                  "llm_latency_ms": rec.llm_latency_ms, "full_text": raw,
+                  "llm_latency_ms": rec.llm_latency_ms, "llm_attempts": rec.llm_attempts,
+                  "full_text": raw,
                   "flash_opener": opener_chunk.text,
                   "pro_beats": [t for _, t, is_p in plan if is_p],
                   "demoted_to_flash": demoted_to_flash,

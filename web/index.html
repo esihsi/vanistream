@@ -1047,7 +1047,8 @@
                 renderChat();
               }
               if (evt.llm_latency_ms > 0) {
-                appendLog(`  105B (${evt.llm_latency_ms}ms) opener=${evt.flash_opener || ""}`);
+                const attStr = evt.llm_attempts > 1 ? ` attempts=${evt.llm_attempts}` : "";
+                appendLog(`  105B (${evt.llm_latency_ms}ms${attStr}) opener=${evt.flash_opener || ""}`);
                 if (evt.pro_beats && evt.pro_beats.length) {
                   appendLog(`  105B pro_beats=${JSON.stringify(evt.pro_beats)}`);
                 }

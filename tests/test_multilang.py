@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -430,3 +431,84 @@ async def test_reply_in_english_preserves_history_without_translation_hijack():
         await client.aclose()
 
 
+@pytest.mark.asyncio
+async def test_mid_conversation_explicit_language_switch_breaks_hindi_stickiness():
+    hindi_history = [
+        {"role": "user", "content": "नमस्ते, आज मौसम कैसा है?"},
+        {"role": "assistant", "content": "आज मौसम बहुत सुहावना है।"},
+    ]
+
+    # Case 1: UI pins bn-IN mid-conversation; first reply stays stuck in Hindi -> history-free retry rescues Bengali
+    captured: list[dict] = []
+
+    def bn_handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content.decode("utf-8")))
+        if len(captured) == 1:
+            content = '{"opener": "हाँ मैं समझ गई।", "beat2": "यह हिंदी में जवाब है।"}'
+        else:
+            content = '{"opener": "হ্যাঁ, আমি বুঝতে পেরেছি।", "beat2": "এখন বাংলায় উত্তর দিচ্ছি।"}'
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    client = SarvamClient(Settings(mode="live", sarvam_api_key="test"))
+    await client.aclose()
+    client._client = httpx.AsyncClient(
+        base_url="https://api.sarvam.ai",
+        transport=httpx.MockTransport(bn_handler),
+    )
+    try:
+        opener, beat2, _ = await client.compose_two_beat_reply(
+            user_text="How are you doing?",
+            emotion="neutral",
+            language_code="bn-IN",
+            use_pro_tags=False,
+            speaker_gender="female",
+            history=hindi_history,
+            language_explicitly_set=True,
+        )
+        assert len(captured) == 2
+        sys_msg = captured[0]["messages"][0]["content"]
+        assert not re.search(r"[\u0900-\u097F]", sys_msg), f"Devanagari primed non-Hindi prompt: {sys_msg}"
+        assert "Bengali (bn-IN)" in captured[0]["messages"][-1]["content"]
+        assert len(captured[1]["messages"]) == 2
+        assert "আমি বুঝতে পেরেছি" in opener and "বাংলায়" in beat2
+        assert client.last_llm_attempts == 2
+    finally:
+        await client.aclose()
+
+    # Case 2: UI pins en-IN mid-conversation; first reply drifts into Hindi -> history-free retry rescues English
+    captured_en: list[dict] = []
+
+    def en_handler(request: httpx.Request) -> httpx.Response:
+        captured_en.append(json.loads(request.content.decode("utf-8")))
+        if len(captured_en) == 1:
+            content = '{"opener": "मैं मदद कर सकती हूँ।", "beat2": "आप क्या पूछना चाहते हैं?"}'
+        else:
+            content = '{"opener": "I can help with that.", "beat2": "What would you like to ask next?"}'
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    client2 = SarvamClient(Settings(mode="live", sarvam_api_key="test"))
+    await client2.aclose()
+    client2._client = httpx.AsyncClient(
+        base_url="https://api.sarvam.ai",
+        transport=httpx.MockTransport(en_handler),
+    )
+    try:
+        opener, beat2, _ = await client2.compose_two_beat_reply(
+            user_text="Tell me a short tip.",
+            emotion="neutral",
+            language_code="en-IN",
+            use_pro_tags=False,
+            speaker_gender="female",
+            history=hindi_history,
+            language_explicitly_set=True,
+        )
+        assert len(captured_en) == 2
+        sys_en = captured_en[0]["messages"][0]["content"]
+        assert not re.search(r"[\u0900-\u097F]", sys_en)
+        assert "ONLY Latin script" in sys_en
+        assert "(en-IN) using ONLY Latin script" in captured_en[0]["messages"][-1]["content"]
+        assert len(captured_en[1]["messages"]) == 2
+        assert opener == "I can help with that." and beat2 == "What would you like to ask next?"
+        assert client2.last_llm_attempts == 2
+    finally:
+        await client2.aclose()

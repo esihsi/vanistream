@@ -551,10 +551,19 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   2. **Tagless Pro routing waste (`vanistream/orchestrator.py`):** **7 / 10 Pro-routed turns** (`23a7af8bb8`, `881d2911f6`, `1c8b14547c`, `aafbaaad2a`, `5888ec1cd4`, `2f480c3120`, `849535f08e`) had `tags_used=[]` (especially de-escalated `angry` turns where 105B avoids `<angry>`/`<shout>`), yet still called `bulbul:v4-pro`. Untagged beats now demote to packed `flash_continuation`.
 - **Additional Sarvam API telemetry (`warnings: []` on all):**
   - **28 / 180 turns (`15.6%`) flagged `peak_clipping`**, including **`en-IN` Flash** (`695b146cb7`, `4479514d29`, `8e300989bd`, `ff83d9b998`, double-clip `7255f60d0c`: `20261227_af61abbf-a541-4439-98f9-01cfe881943e`, `20261227_d2274937-a1fa-4127-8999-9041c4b55450`, `20261227_4a980302-db29-45f2-849a-538be2790ab1`), **`hi-IN` Flash** (`614a6adafe`, `64b77140ec`, `08b35ab308`, `76edca92b9`, `77979e6a89`, `bdeb2efae6`, `27902c561c`, `2515b2704b`), and **`hi-IN` Pro `<happy>`** (`c77f298da4`: `20261228_7a99a106-56f7-47d9-b09c-55cb7452c7ec`; `175a068264`: `20261228_09bd8adc-cb53-460d-9b00-5eaa742cee14`).
-  - **Tail latency spikes:** `bulbul:v4-flash` **`1883.0 ms`** TTFA (`aab61c7df8`: `20261228_7fa150d9-665e-4d3b-bc48-e5b4853e18f6`, `perceived_ttfa=2418.0 ms`); `sarvam-105b` **`1631.4 ms`** (`378d018d7c`: `20261228_e3c0ade7-9fd3-4e0c-bc08-38759e6f2ea3`); `sarvam-prism` **`644.5 ms`** (`2a9bd00386`: `20261228_24caaf52-3ec9-44bf-ad92-9c666e92b44f`); and **`9 / 10` Pro turns** rescued via `emotion_score_rescue` (`noul` `0.087–0.431`) with only `5888ec1cd4` (`0.6957`) crossing `0.55`.
+  - **Tail latency spikes:** `bulbul:v4-flash` **`1883.0 ms`** TTFA (`aab61c7df8`: `20261228_7fa150d9-665e-4d3b-bc48-e5b4853e18f6`, `perceived_ttfa=2418.0 ms`); `sarvam-105b` **`1631.4 ms`** (`378d018d7c`: `20261228_e3c0ade7-9fd3-4e0c-bc08-38759e6f2ea3`); `sarvam-prism` **`644.5 ms`** (`2a9bd00386`: `20261228_24caaf52-3ec9-44bf-ad92-9c666e92b44f`); and **`9 / 10` Pro turns** rescued via `emotion_score_rescue` (`noul` `0.087–0.431`) with only `5888ec1cd4` (`0.6957`) crossing `0.55`. Added `llm_attempts` / `llm_retry_turns` telemetry to track retry overhead on Indic JSON-mode turns (`0%` fallbacks after retry/plain-text hardening).
 
+---
 
-
-
-
-
+### Finding 34 — Mid-conversation language switch from Hindi stays stuck in Hindi on `sarvam-105b-conversations` (`2026-12-28`)
+- **Model:** `sarvam-105b-conversations`
+- **Observation:** When a session starts in `hi-IN` (so `messages` contains prior Devanagari `user`/`assistant` turns) and the user switches language midway (either by changing the UI language selector to `bn-IN`/`en-IN`/`ta-IN` or writing in another script), `sarvam-105b-conversations` keeps replying in Hindi/Devanagari despite top-level `system` instructions.
+- **Root causes identified:**
+  1. In-context imitation of earlier Devanagari `user`/`assistant` turns overrides the `system` prompt's `CRITICAL LANGUAGE & SCRIPT LOCK` once conversation history grows.
+  2. Shared `system_prompt` rules injected Devanagari examples (`'बता रही हूँ'`, `'जी बिल्कुल'`, `'वाणी जी'`) even when `language_code` had been switched away from `hi-IN`.
+  3. Conversational `"Reply in English."` / `"Speak in Hindi."` requests must follow the current turn without accidentally tripping multi-language translation mode and dropping chat history.
+- **VaniStream layered fix (`vanistream/languages.py`, `vanistream/orchestrator.py`, `vanistream/sarvam_client.py`):**
+  1. **Script auto-detection when unpinned (`4141bbf`) & conversational cue fix (`d4864cc`):** Auto-detect Indic script per turn (`detect_language_from_text()`) when `language_code` isn't explicitly pinned, and keep `"Reply/Speak in X"` out of translation fan-out so history is preserved.
+  2. **Zero Devanagari priming outside `hi-IN` + `en-IN` Latin lock:** Scoped `_gender_prompt_rule()` and identity/boilerplate examples away from Devanagari whenever `canon_lang != "hi-IN"`, and added an explicit Latin-script lock for pinned `en-IN`.
+  3. **Recency lock + history-free script-mismatch rescue retry:** When `language_explicitly_set=True`, the final user turn reinforces the active language/script, and if `105B` still outputs an off-target script (without an inline `"reply in X"` override), `compose_two_beat_reply()` retries once cleanly without script-polluted history before any TTS runs.
+- **Suggestion for Sarvam:** Honor system-level language switches across multi-turn history on `sarvam-105b-conversations` (or accept an explicit `response_language` API field) so code-switched voice agents don't inherit prior-turn script lock-in.

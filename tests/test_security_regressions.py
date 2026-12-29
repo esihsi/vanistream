@@ -213,6 +213,7 @@ def test_105b_alternate_keys_plaintext_retry_and_full_history():
             assert "Reply ONLY to this current user message" in captured[0]["messages"][-1]["content"]
             assert "Current message:\nlatest follow-up" in captured[0]["messages"][-1]["content"]
             assert opener == "Got it now." and beat2 == "Here is your reply."
+            assert client.last_llm_attempts == 3
             assert client.last_llm_empty_diag is None
 
             # If all 3 attempts return empty, last_llm_empty_diag records non-PII clues
