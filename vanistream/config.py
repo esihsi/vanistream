@@ -68,6 +68,7 @@ class Settings:
     cb_jitter_ratio: float = 0.15
     crossfade_ms: int = 45
     warmup_on_start: bool = True
+    prewarm_phrases: bool = False
 
     # Security, quota & ops
     api_token: str | None = None
@@ -115,6 +116,7 @@ class Settings:
         redact_raw = _env_str("VANISTREAM_REDACT_PII_TELEMETRY", "false").lower()
         trust_proxy_raw = _env_str("VANISTREAM_TRUST_PROXY", "false").lower()
         warmup_raw = _env_str("VANISTREAM_WARMUP_ON_START", "true").lower()
+        prewarm_raw = _env_str("VANISTREAM_PREWARM_PHRASES", "false").lower()
         return cls(
             sarvam_api_key=_env_str("SARVAM_API_KEY", ""),
             api_base_url=_env_str("SARVAM_API_BASE_URL", "https://api.sarvam.ai").rstrip("/"),
@@ -149,6 +151,7 @@ class Settings:
             cb_jitter_ratio=min(0.5, max(0.0, _env_float("VANISTREAM_CB_JITTER_RATIO", 0.15))),
             crossfade_ms=_env_int("VANISTREAM_CROSSFADE_MS", 45),
             warmup_on_start=warmup_raw in ("1", "true", "yes", "on"),
+            prewarm_phrases=prewarm_raw in ("1", "true", "yes", "on"),
             api_token=api_token,
             session_secret=session_secret,
             rate_limit_rpm=max(0, _env_int("VANISTREAM_RATE_LIMIT_RPM", 60)),

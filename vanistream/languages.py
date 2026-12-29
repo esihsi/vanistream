@@ -294,6 +294,32 @@ def get_empty_fallback_text(code: str | None) -> str:
     return EMPTY_FALLBACK_BY_LANG.get(canonical, EMPTY_FALLBACK_BY_LANG["en-IN"])
 
 
+STATIC_ACK_BY_LANG: dict[str, tuple[str, ...]] = {
+    "hi-IN": ("जी, समझ गई।", "एक मिनट, मैं देख रही हूँ।"),
+    "bn-IN": ("হ্যাঁ, বুঝতে পেরেছি।", "একটু দেখছি।"),
+    "ta-IN": ("சரி, புரிந்தது.", "ஒரு நிமிடம் பார்க்கிறேன்."),
+    "te-IN": ("సరే, అర్థమైంది.", "ఒక్క నిమిషం చూస్తున్నాను."),
+    "kn-IN": ("ಸರಿ, ಅರ್ಥವಾಯಿತು.", "ಒಂದು ನಿಮಿಷ ನೋಡುತ್ತೇನೆ."),
+    "ml-IN": ("ശരി, മനസ്സിലായി.", "ഒരു നിമിഷം നോക്കാം."),
+    "mr-IN": ("हो, समजले.", "एक मिनिट पाहते."),
+    "gu-IN": ("હા, સમજાયું.", "એક મિનિટ જોઉં છું."),
+    "pa-IN": ("ਜੀ, ਸਮਝ ਆ ਗਿਆ।", "ਇੱਕ ਮਿੰਟ ਵੇਖ ਰਹੀ ਹਾਂ।"),
+    "od-IN": ("ହଁ, ବୁଝିଲି।", "ଟିକେ ଦେଖୁଛି।"),
+    "en-IN": ("Got it, let me check.", "Sure, one moment."),
+}
+
+
+def get_static_phrases(code: str | None) -> tuple[str, ...]:
+    """Return compact localized fallback and acknowledgement phrases for cache pre-warming."""
+    try:
+        canonical = normalize_language_code(code)
+    except ValueError:
+        canonical = "en-IN"
+    fb = EMPTY_FALLBACK_BY_LANG.get(canonical, EMPTY_FALLBACK_BY_LANG["en-IN"])
+    acks = STATIC_ACK_BY_LANG.get(canonical, STATIC_ACK_BY_LANG["en-IN"])
+    return (fb, *acks)
+
+
 _INDIC_SCRIPT_RANGES: tuple[tuple[str, int, int], ...] = (
     ("Devanagari", 0x0900, 0x097F),
     ("Bengali", 0x0980, 0x09FF),

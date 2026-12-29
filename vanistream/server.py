@@ -161,11 +161,15 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         warmup_task: asyncio.Task[None] | None = None
-        if cfg.is_live and cfg.warmup_on_start:
+        if cfg.is_live and (cfg.warmup_on_start or cfg.prewarm_phrases):
             async def _run_warmup() -> None:
-                ms = await orch.warmup()
-                if ms is not None:
-                    logger.info("Warm-up completed (Prism/TLS ready in %.1f ms)", ms)
+                if cfg.warmup_on_start:
+                    ms = await orch.warmup()
+                    if ms is not None:
+                        logger.info("Warm-up completed (Prism/TLS ready in %.1f ms)", ms)
+                if cfg.prewarm_phrases:
+                    n = await orch.prewarm_phrase_bank()
+                    logger.info("Pre-warmed %d static fallback/ack phrases into cache", n)
 
             warmup_task = asyncio.create_task(_run_warmup())
         try:
@@ -303,6 +307,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "cache": orch.cache.stats(),
             "breaker": orch.breaker.snapshot().__dict__,
             "segment_breakers": orch.segment_breakers.snapshots(),
+            "llm_breaker": orch.llm_breaker.snapshot().__dict__,
+            "stt_breaker": orch.stt_breaker.snapshot().__dict__,
         }
 
     @application.get("/api/ready")
@@ -487,6 +493,16 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 status_code=413,
                 detail=f"Audio upload exceeds {cfg.max_upload_bytes} bytes limit.",
             )
+        stt_before = orch.stt_breaker.snapshot().state
+        if not orch.stt_breaker.allow_request():
+            wait_s = max(1, int(orch.stt_breaker.snapshot().retry_after_sec))
+            raise HTTPException(
+                status_code=503,
+                detail="STT service temporarily unavailable (circuit open). Retry shortly.",
+                headers={"Retry-After": str(wait_s)},
+            )
+        stt_probe = stt_before == "half_open"
+        stt_settled = False
         try:
             res = await orch.client.transcribe(
                 raw,
@@ -494,11 +510,23 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 language_code=language_code,
                 mode="codemix",
             )
+            orch.stt_breaker.record_success()
+            stt_settled = True
         except Exception as exc:
             status = getattr(exc, "status_code", None)
-            if status in (400, 401, 403, 413, 422, 429):
+            retry_after = getattr(exc, "retry_after_sec", None)
+            if status in (400, 401, 403, 413, 422):
+                orch.stt_breaker.release_probe()
+                stt_settled = True
                 raise HTTPException(status_code=status, detail=str(exc)) from exc
+            orch.stt_breaker.record_failure(status, retry_after)
+            stt_settled = True
+            if status == 429:
+                raise HTTPException(status_code=429, detail=str(exc)) from exc
             raise HTTPException(status_code=502, detail=f"Upstream STT error: {exc}") from exc
+        finally:
+            if stt_probe and not stt_settled:
+                orch.stt_breaker.release_probe()
         return {
             "transcript": res.transcript,
             "language_code": res.language_code,
@@ -535,6 +563,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "cache": orch.cache.stats(),
             "breaker": orch.breaker.snapshot().__dict__,
             "segment_breakers": orch.segment_breakers.snapshots(),
+            "llm_breaker": orch.llm_breaker.snapshot().__dict__,
+            "stt_breaker": orch.stt_breaker.snapshot().__dict__,
             "events": orch.telemetry.list_events(limit=clamped, user_id=filter_uid),
         }
 

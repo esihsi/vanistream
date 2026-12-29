@@ -25,7 +25,7 @@ from typing import Any, AsyncIterator, Callable, Protocol
 
 import httpx
 
-from .cache import AudioCache, CacheKeySpec
+from .cache import AudioCache, CacheKeySpec, split_cache_clauses
 from .circuit_breaker import CircuitBreaker, KeyedCircuitBreaker
 from .compiler import (
     compile_script,
@@ -52,6 +52,7 @@ from .languages import (
     detect_language_from_text,
     detect_mixed_indic_scripts,
     get_empty_fallback_text,
+    get_static_phrases,
 )
 from .sarvam_client import (
     MockSarvamClient,
@@ -224,6 +225,26 @@ class VaniStreamOrchestrator:
             backoff_factor=2.0,
             jitter_ratio=settings.cb_jitter_ratio,
         )
+        self.llm_breaker = CircuitBreaker(
+            failure_threshold=max(2, settings.cb_failure_threshold),
+            cooldown_sec=min(15.0, settings.cb_cooldown_sec),
+            window_sec=settings.cb_window_sec,
+            min_window_requests=settings.cb_min_window_requests,
+            failure_rate_threshold=settings.cb_failure_rate_threshold,
+            backoff_factor=2.0,
+            max_cooldown_sec=settings.cb_max_cooldown_sec,
+            jitter_ratio=settings.cb_jitter_ratio,
+        )
+        self.stt_breaker = CircuitBreaker(
+            failure_threshold=max(2, settings.cb_failure_threshold),
+            cooldown_sec=min(15.0, settings.cb_cooldown_sec),
+            window_sec=settings.cb_window_sec,
+            min_window_requests=settings.cb_min_window_requests,
+            failure_rate_threshold=settings.cb_failure_rate_threshold,
+            backoff_factor=2.0,
+            max_cooldown_sec=settings.cb_max_cooldown_sec,
+            jitter_ratio=settings.cb_jitter_ratio,
+        )
         self.telemetry = telemetry or TelemetryStore(
             settings.telemetry_file,
             max_memory=settings.telemetry_max_memory,
@@ -281,6 +302,41 @@ class VaniStreamOrchestrator:
             version=self.settings.cache_version,
         )
 
+    async def prewarm_phrase_bank(
+        self,
+        languages: list[str] | None = None,
+        *,
+        max_phrases: int = 12,
+    ) -> int:
+        """Pre-warm localized fallback/ack phrases into L1 RAM + L2 disk Flash cache."""
+        target_langs = languages or [self.settings.default_language, "en-IN"]
+        warmed = 0
+        for lang in target_langs:
+            for phrase in get_static_phrases(lang):
+                if warmed >= max_phrases:
+                    return warmed
+                spec = self._cache_spec(
+                    text=phrase,
+                    model=self.settings.flash_model,
+                    speaker=self.settings.flash_speaker,
+                    language_code=lang,
+                )
+                if await self.cache.aget(spec) is not None:
+                    continue
+                try:
+                    await self._synthesize_with_cache(
+                        text=phrase,
+                        model=self.settings.flash_model,
+                        speaker=self.settings.flash_speaker,
+                        language_code=lang,
+                        prefer_stream=False,
+                        timeout_sec=min(10.0, self.settings.flash_timeout_sec),
+                    )
+                    warmed += 1
+                except Exception:
+                    continue
+        return warmed
+
     async def _synthesize_with_cache(
         self,
         *,
@@ -289,6 +345,7 @@ class VaniStreamOrchestrator:
         speaker: str,
         language_code: str,
         prefer_stream: bool,
+        timeout_sec: float | None = None,
         on_chunk: Callable[[bytes], None] | None = None,
     ) -> tuple[TTSResult, bool]:
         spec = self._cache_spec(text=text, model=model, speaker=speaker, language_code=language_code)
@@ -308,6 +365,49 @@ class VaniStreamOrchestrator:
                 ),
                 True,
             )
+
+        # Clause-level cache hit for untagged Flash WAV replies (zero extra upstream calls).
+        if (
+            model == self.settings.flash_model
+            and self.settings.audio_codec == "wav"
+            and "<" not in text
+            and "[" not in text
+        ):
+            clauses = split_cache_clauses(text)
+            if len(clauses) >= 2:
+                clause_audios: list[bytes] = []
+                all_hit = True
+                for clause in clauses:
+                    c_spec = self._cache_spec(
+                        text=clause, model=model, speaker=speaker, language_code=language_code
+                    )
+                    c_audio = await self.cache.aget(c_spec)
+                    if c_audio is None:
+                        all_hit = False
+                        break
+                    clause_audios.append(c_audio)
+                if all_hit and clause_audios:
+                    def _stitch_clauses(parts: list[bytes]) -> bytes:
+                        out = parts[0]
+                        for nxt in parts[1:]:
+                            out = match_rms_and_crossfade(out, nxt, crossfade_ms=20)
+                        return out
+
+                    stitched_wav = await asyncio.to_thread(_stitch_clauses, clause_audios)
+                    await self.cache.aput(spec, stitched_wav)
+                    return (
+                        TTSResult(
+                            audio_bytes=stitched_wav,
+                            codec=self.settings.audio_codec,
+                            sample_rate=self.settings.sample_rate,
+                            model=model,
+                            speaker=speaker,
+                            transport="cache_clauses",
+                            ttfa_ms=1.5,
+                            total_ms=2.0,
+                        ),
+                        True,
+                    )
 
         lock, refs = self._synth_locks.get(key, (asyncio.Lock(), 0))
         self._synth_locks[key] = (lock, refs + 1)
@@ -330,6 +430,12 @@ class VaniStreamOrchestrator:
                         True,
                     )
 
+                model_cap = self.settings.pro_timeout_sec if "pro" in model else self.settings.flash_timeout_sec
+                call_timeout = min(model_cap, max(1.0, timeout_sec)) if timeout_sec is not None else None
+                call_kw: dict[str, Any] = {}
+                if call_timeout is not None:
+                    call_kw["timeout_sec"] = call_timeout
+
                 if prefer_stream:
                     try:
                         res = await self.client.tts_stream(
@@ -338,6 +444,7 @@ class VaniStreamOrchestrator:
                             speaker=speaker,
                             language_code=language_code,
                             on_chunk=on_chunk,
+                            **call_kw,
                         )
                     except SarvamAPIError as exc:
                         # If /stream is disabled on bulbul:v4-pro (HTTP 400/404), auto-fallback to REST
@@ -347,6 +454,7 @@ class VaniStreamOrchestrator:
                                 model=model,
                                 speaker=speaker,
                                 language_code=language_code,
+                                **call_kw,
                             )
                         else:
                             raise
@@ -356,6 +464,7 @@ class VaniStreamOrchestrator:
                         model=model,
                         speaker=speaker,
                         language_code=language_code,
+                        **call_kw,
                     )
 
                 await self.cache.aput(spec, res.audio_bytes)
@@ -435,6 +544,8 @@ class VaniStreamOrchestrator:
         tasks: list[asyncio.Task[Any]] = []
         probe_claimed = False
         seg_probe_claimed = False
+        llm_probe_claimed = False
+        llm_probe_settled = False
         probe_settled = False
         emit({"event": "turn_started", "turn_id": turn_id, "user_id": req.user_id, "mode": req.mode,
               "live_api": cfg.is_live, "breaker": self.breaker.snapshot().state})
@@ -452,22 +563,28 @@ class VaniStreamOrchestrator:
             prism_task = asyncio.create_task(_bounded_prism())
             tasks.append(prism_task)
             llm_task: asyncio.Task[tuple[str, str, float]] | None = None
+            llm_circuit_blocked = False
             if not req.direct_script:
-                active_speaker = pro_speaker if speculative_pro_tags else flash_speaker
-                speaker_gender = infer_speaker_gender(active_speaker, cfg.speaker_gender)
-                llm_task = asyncio.create_task(
-                    self.client.compose_two_beat_reply(
-                        user_text=req.text,
-                        emotion="neutral",
-                        language_code=lang,
-                        use_pro_tags=speculative_pro_tags,
-                        speaker_gender=speaker_gender,
-                        history=req.history or None,
-                        language_explicitly_set=language_explicit,
-                        timeout_sec=remaining_sec(),
+                llm_before = self.llm_breaker.snapshot().state
+                if self.llm_breaker.allow_request():
+                    llm_probe_claimed = llm_before == "half_open"
+                    active_speaker = pro_speaker if speculative_pro_tags else flash_speaker
+                    speaker_gender = infer_speaker_gender(active_speaker, cfg.speaker_gender)
+                    llm_task = asyncio.create_task(
+                        self.client.compose_two_beat_reply(
+                            user_text=req.text,
+                            emotion="neutral",
+                            language_code=lang,
+                            use_pro_tags=speculative_pro_tags,
+                            speaker_gender=speaker_gender,
+                            history=req.history or None,
+                            language_explicitly_set=language_explicit,
+                            timeout_sec=remaining_sec(),
+                        )
                     )
-                )
-                tasks.append(llm_task)
+                    tasks.append(llm_task)
+                else:
+                    llm_circuit_blocked = True
 
             try:
                 prism = await prism_task
@@ -521,13 +638,38 @@ class VaniStreamOrchestrator:
 
             if req.direct_script:
                 raw = req.text
+            elif llm_circuit_blocked:
+                raw = ""
+                rec.degraded_reason = rec.degraded_reason or f"llm_circuit_open({self.llm_breaker.snapshot().retry_after_sec}s)"
+                emit({
+                    "event": "warning",
+                    "stage": "llm",
+                    "message": f"Sarvam 105B breaker open; speaking safe Flash fallback ({lang}).",
+                })
             else:
                 assert llm_task is not None
-                opener, beat2, rec.llm_latency_ms = await llm_task
-                rec.llm_attempts = int(getattr(self.client, "last_llm_attempts", 0) or 0)
-                raw = f"{opener} {beat2}".strip()
+                try:
+                    opener, beat2, rec.llm_latency_ms = await llm_task
+                    self.llm_breaker.record_success()
+                    llm_probe_settled = True
+                    rec.llm_attempts = int(getattr(self.client, "last_llm_attempts", 0) or 0)
+                    raw = f"{opener} {beat2}".strip()
+                except (SarvamAPIError, httpx.HTTPError) as exc:
+                    status = getattr(exc, "status_code", None)
+                    retry_after = getattr(exc, "retry_after_sec", None)
+                    self.llm_breaker.record_failure(status, retry_after)
+                    llm_probe_settled = True
+                    raw = ""
+                    rec.degraded_reason = rec.degraded_reason or f"llm_fallback_{status or 'network'}"
+                    emit({
+                        "event": "warning",
+                        "stage": "llm",
+                        "message": f"Sarvam 105B error ({status or 'network'}); speaking safe Flash fallback ({lang}).",
+                    })
                 if raw and prism.emotion in ("angry", "fear"):
                     raw = _HOSTILE_TAG_RE.sub("", raw).strip()
+
+            if not req.direct_script:
                 if not raw:
                     use_pro = False
                     if probe_claimed and not probe_settled:
@@ -537,20 +679,22 @@ class VaniStreamOrchestrator:
                         self.segment_breakers.release_probe(seg_key)
                         seg_probe_claimed = False
                     rec.prism_route = "flash"
+                    is_empty_reply = not llm_circuit_blocked and not (rec.degraded_reason or "").startswith("llm_fallback_")
                     rec.degraded_reason = rec.degraded_reason or "llm_empty_fallback"
                     raw = get_empty_fallback_text(lang)
-                    diag = getattr(self.client, "last_llm_empty_diag", None)
-                    diag_str = (
-                        f" req={diag.get('request_id') or '—'} finish={diag.get('finish_reason')} "
-                        f"len={diag.get('content_len')} keys={diag.get('keys')} attempts={diag.get('attempts')}"
-                        if isinstance(diag, dict)
-                        else ""
-                    )
-                    emit({
-                        "event": "warning",
-                        "stage": "llm",
-                        "message": f"Sarvam 105B returned an empty reply; speaking safe Flash fallback ({lang}).{diag_str}",
-                    })
+                    if is_empty_reply:
+                        diag = getattr(self.client, "last_llm_empty_diag", None)
+                        diag_str = (
+                            f" req={diag.get('request_id') or '—'} finish={diag.get('finish_reason')} "
+                            f"len={diag.get('content_len')} keys={diag.get('keys')} attempts={diag.get('attempts')}"
+                            if isinstance(diag, dict)
+                            else ""
+                        )
+                        emit({
+                            "event": "warning",
+                            "stage": "llm",
+                            "message": f"Sarvam 105B returned an empty reply; speaking safe Flash fallback ({lang}).{diag_str}",
+                        })
                 else:
                     indic_scripts, spliced_tokens = detect_mixed_indic_scripts(raw)
                     if len(indic_scripts) >= 2 or spliced_tokens:
@@ -670,6 +814,7 @@ class VaniStreamOrchestrator:
                             text=text, model=cfg.pro_model if pro else cfg.flash_model,
                             speaker=pro_speaker if pro else flash_speaker, language_code=lang,
                             prefer_stream=prefer_pro_stream if pro else True,
+                            timeout_sec=remaining_sec(),
                             on_chunk=on_chunk if cfg.audio_codec == "wav" else None)
 
                     if pro:
@@ -847,6 +992,8 @@ class VaniStreamOrchestrator:
                 self.breaker.release_probe()
             if seg_probe_claimed and not probe_settled:
                 self.segment_breakers.release_probe(seg_key)
+            if llm_probe_claimed and not llm_probe_settled:
+                self.llm_breaker.release_probe()
             for job in tasks:
                 job.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -857,4 +1004,6 @@ class VaniStreamOrchestrator:
         emit({"event": "turn_complete", "turn_id": turn_id, "telemetry": rec.to_dict(),
               "cache": self.cache.stats(), "breaker": self.breaker.snapshot().__dict__,
               "segment_breakers": self.segment_breakers.snapshots(),
+              "llm_breaker": self.llm_breaker.snapshot().__dict__,
+              "stt_breaker": self.stt_breaker.snapshot().__dict__,
               "summary": self.telemetry.summary(user_id=req.user_id)})

@@ -226,3 +226,139 @@ def test_hmac_cookies_strict_header_and_lru_rate_limiter(tmp_path):
     for i in range(60):
         lim.allow(f"k-{i}", now=10.0)
     assert len(lim._hits) == 16
+
+
+@pytest.mark.asyncio
+async def test_llm_breaker_and_tts_deadline_clamping(tmp_path):
+    from tests.test_orchestrator import _make_orch
+    from vanistream.sarvam_client import SarvamAPIError
+
+    orch, client = _make_orch(tmp_path)
+    llm_calls = {"n": 0}
+    seen_timeouts: list[float | None] = []
+    orig_stream = client.tts_stream
+
+    async def _failing_llm(**kwargs):
+        llm_calls["n"] += 1
+        raise SarvamAPIError("LLM unavailable", status_code=503)
+
+    async def _spy_stream(**kwargs):
+        seen_timeouts.append(kwargs.get("timeout_sec"))
+        return await orig_stream(**kwargs)
+
+    client.compose_two_beat_reply = _failing_llm
+    client.tts_stream = _spy_stream
+
+    # 2 consecutive 503s trip llm_breaker and degrade gracefully to localized Flash fallback
+    e1 = [e async for e in orch.run_turn_events(TurnRequest(text="hello", mode="vanistream", language_code="hi-IN", language_explicit=True))]
+    e2 = [e async for e in orch.run_turn_events(TurnRequest(text="hello", mode="vanistream", language_code="hi-IN", language_explicit=True))]
+    assert orch.llm_breaker.snapshot().state == "open"
+    assert e1[-1]["telemetry"]["degraded_reason"] == "llm_fallback_503"
+    assert e2[-1]["telemetry"]["degraded_reason"] == "llm_fallback_503"
+    assert any(s["event"] == "audio_segment" and "माफ़" in s["text"] for s in e1)
+    assert all(t is not None and 0.5 <= t <= 35.0 for t in seen_timeouts)
+
+    # Next turn skips calling 105B while llm_breaker is open
+    before_n = llm_calls["n"]
+    e3 = [e async for e in orch.run_turn_events(TurnRequest(text="hello", mode="vanistream", language_code="en-IN", language_explicit=True))]
+    assert llm_calls["n"] == before_n
+    assert "llm_circuit_open" in (e3[-1]["telemetry"]["degraded_reason"] or "")
+    assert "llm_breaker" in e3[-1] and "stt_breaker" in e3[-1]
+
+    # Direct TTS timeout clamp under model cap
+    seen_timeouts.clear()
+    await orch._synthesize_with_cache(
+        text="Quick deadline test.",
+        model=orch.settings.flash_model,
+        speaker=orch.settings.flash_speaker,
+        language_code="en-IN",
+        prefer_stream=True,
+        timeout_sec=3.5,
+    )
+    assert seen_timeouts == [3.5]
+
+
+def test_stt_breaker_gates_transcribe_endpoint(tmp_path):
+    from vanistream.sarvam_client import SarvamAPIError
+
+    app = create_app(
+        Settings(
+            mode="mock",
+            cb_failure_threshold=2,
+            cb_cooldown_sec=20.0,
+            cache_dir=tmp_path / "c",
+            telemetry_file=tmp_path / "c" / "t.jsonl",
+        )
+    )
+    orch = app.state.orchestrator
+    calls = {"n": 0}
+
+    async def _fail_stt(*args, **kwargs):
+        calls["n"] += 1
+        raise SarvamAPIError("STT down", status_code=503)
+
+    orch.client.transcribe = _fail_stt
+    client = TestClient(app)
+
+    r1 = client.post("/api/transcribe", files={"file": ("a.wav", b"1234", "audio/wav")})
+    r2 = client.post("/api/transcribe", files={"file": ("a.wav", b"1234", "audio/wav")})
+    assert r1.status_code == 502 and r2.status_code == 502
+    assert orch.stt_breaker.snapshot().state == "open"
+
+    # Circuit open -> 503 fast-fail without hitting upstream STT
+    r3 = client.post("/api/transcribe", files={"file": ("a.wav", b"1234", "audio/wav")})
+    assert r3.status_code == 503
+    assert "retry-after" in {k.lower() for k in r3.headers}
+    assert calls["n"] == 2
+
+    health = client.get("/api/health").json()
+    assert health["stt_breaker"]["state"] == "open"
+    assert health["llm_breaker"]["state"] == "closed"
+
+
+@pytest.mark.asyncio
+async def test_clause_level_cache_stitch_and_phrase_prewarm(tmp_path):
+    from tests.test_orchestrator import _make_orch
+    from vanistream.cache import split_cache_clauses
+
+    assert split_cache_clauses("Got it, let me check. Sure, one moment.") == [
+        "Got it, let me check.",
+        "Sure, one moment.",
+    ]
+    assert split_cache_clauses("<happy>Hello there. Nice day.</happy>") == [
+        "<happy>Hello there. Nice day.</happy>"
+    ]
+
+    orch, client = _make_orch(tmp_path)
+    warmed = await orch.prewarm_phrase_bank(["hi-IN", "en-IN"], max_phrases=6)
+    assert warmed == 6
+    assert orch.cache.stats()["mem_entries"] >= 6
+
+    # Populate two individual clauses, then request the combined sentence -> zero upstream TTS calls
+    tts_calls = {"n": 0}
+    orig_rest = client.tts_rest
+    orig_stream = client.tts_stream
+
+    async def _count_rest(**kwargs):
+        tts_calls["n"] += 1
+        return await orig_rest(**kwargs)
+
+    async def _count_stream(**kwargs):
+        tts_calls["n"] += 1
+        return await orig_stream(**kwargs)
+
+    client.tts_rest = _count_rest
+    client.tts_stream = _count_stream
+
+    res, cached = await orch._synthesize_with_cache(
+        text="Got it, let me check. Sure, one moment.",
+        model=orch.settings.flash_model,
+        speaker=orch.settings.flash_speaker,
+        language_code="en-IN",
+        prefer_stream=True,
+    )
+    assert cached is True
+    assert res.transport == "cache_clauses"
+    assert tts_calls["n"] == 0
+    assert res.audio_bytes.startswith(b"RIFF") and len(res.audio_bytes) > 44
+

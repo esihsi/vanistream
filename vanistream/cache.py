@@ -17,6 +17,7 @@ from typing import Any
 
 _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\ufeff]")
 _WS_RE = re.compile(r"\s+")
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?।۔؟;])\s+")
 
 
 def normalize_cache_text(text: str) -> str:
@@ -24,6 +25,25 @@ def normalize_cache_text(text: str) -> str:
     nfc = unicodedata.normalize("NFC", text or "")
     cleaned = _ZERO_WIDTH_RE.sub("", nfc).replace("\u00a0", " ")
     return _WS_RE.sub(" ", cleaned).strip()
+
+
+def split_cache_clauses(text: str, *, min_chars: int = 12) -> list[str]:
+    """Split untagged text into cacheable sentence/clause units, keeping punctuation intact."""
+    cleaned = normalize_cache_text(text)
+    if not cleaned or "<" in cleaned or "[" in cleaned:
+        return [cleaned] if cleaned else []
+    raw_parts = [p.strip() for p in _CLAUSE_SPLIT_RE.split(cleaned) if p.strip()]
+    if len(raw_parts) <= 1:
+        return raw_parts
+    merged: list[str] = []
+    for part in raw_parts:
+        if merged and len(merged[-1]) < min_chars:
+            merged[-1] = f"{merged[-1]} {part}"
+        elif merged and len(part) < min_chars:
+            merged[-1] = f"{merged[-1]} {part}"
+        else:
+            merged.append(part)
+    return merged
 
 
 @dataclass(frozen=True)
