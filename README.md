@@ -81,7 +81,7 @@ python scripts/export_feedback.py --out outputs/beta_feedback_report.md
 4. **Header-Level Observability & Barge-In (`vanistream/sarvam_client.py`)** — Uses `httpx.AsyncClient` directly to record exact byte-level TTFA, `x-tts-warnings`, and `request_id`, and aborts upstream HTTP streams immediately on user interruption (`POST /api/cancel/{turn_id}`).
 5. **Zero-LLM DSP Sanity Checks (`vanistream/dsp.py`)** — Pure `numpy` + stdlib `wave` checks duration-to-character ratios, RMS dBFS, clipping, and trailing silence in milliseconds, plus RMS-matched 45ms equal-power crossfading.
 
-## Verified Beta Field Findings (36 Findings · 10 Indian Languages · 525+ Live Calls)
+## Verified Beta Field Findings (37 Findings · 10 Indian Languages · 550+ Live Calls)
 
 Measured live across Dec 25–29, 2026 via `scripts/eval_suite.py`, `scripts/llm_eval.py`, `scripts/nobroker_conversation.py`, `scripts/multilang_probe.py`, `scripts/smoke_test.py`, the web studio, and the live Railway production deployment (`vanistream-production.up.railway.app`). Full reproducible `request_id`s, `x-tts-warnings`, and audio profiles live in [`docs/BETA_FEEDBACK_NOTES.md`](docs/BETA_FEEDBACK_NOTES.md).
 
@@ -108,11 +108,11 @@ Cross-closed 3–4 emotion tags bypass `x-tts-warnings` and collapse cadence sev
 | `f9_cross_closed_4way` | `aparna_hi_customer` (re-run) | 10.07s / 0 / w=0 | **3.20s / 0 / w=0** | **3.15×** |
 | `f9_cross_closed_4way` | `mukul_hi_suspense` | 9.03s / **1** / w=0 | **3.60s / 0 / w=0** | **2.51×** |
 
-### 3 · Summary of All 36 Verified Findings
+### 3 · Summary of All 37 Verified Findings
 
 | # | Finding | Evidence | How VaniStream Handles It |
 |---|---|---|---|
-| **1, 12, 18, 21, 26, 28, 30–33, 35** | **Silent `0.0 dBFS` clipping (`warn=[]`)** | Hits `<angry>`, `<happy>`, `<whisper>` (`1060448fc5`), neutral Pro, Gujarati Pro, `en-IN`/`hi-IN`/Bengali Flash & mixed `en/bn` `17.84s` Flash (`clip=3`); `28/180` (`15.6%`) on Railway | Zero-LLM DSP detector + `-1.0 dBTP` live PCM & Web Audio soft limiter (`CLIENT -1dBTP`) |
+| **1, 12, 18, 21, 26, 28, 30–33, 35, 37** | **Silent `0.0 dBFS` clipping (`warn=[]`)** | Hits `<angry>`, `<happy>`, `<whisper>` (`1060448fc5`), neutral Pro, Gujarati Pro, `en-IN`/`hi-IN`/Bengali Flash & mixed `en/bn` `17.84s` Flash (`clip=3`); `28/180` (`15.6%`) on Railway + `clip=7`/`clip=2` on `ws_binary` | Zero-LLM DSP detector + `-1.0 dBTP` live PCM & Web Audio soft limiter (`CLIENT -1dBTP`) |
 | **2** | **Emotion stacking dampens `<angry>`** | Stacked `<whisper>+[SIGH]+<angry>` sounded flat; isolated `<angry>` hit hard | `split_emotion_beats()` isolates each emotion into parallel Pro `/stream` calls |
 | **3** | **Flash → Pro loudness cliff** | Same-speaker `hi-IN` seam showed `+3.8` to `+4.7 dB` (`+4.31 dB` Dec 27 neutral drop); 10-lang non-whisper median `+0.85 dB` | Locked per-segment gain (`30 ms` ramp) + tag-aware `EMOTION_TARGET_DBFS` + gentler compression |
 | **4, 13, 21, 30–33** | **`44B` WAV header, tail spikes & `keepalive_expiry=5s`** | Header leads PCM by `~47–68 ms`; Flash tails up to `2018 ms` + Pro `1486 ms` spike; `keepalive=60s` + `pack_beats()` + tagless Flash demotion cut fan-out (was up to 17 calls/turn) | `first_byte_ms` vs `pcm_ttfa_ms`, **`httpx.Limits(keepalive_expiry=60.0)`**, `pack_beats()`, untagged Pro demotion |
@@ -126,6 +126,7 @@ Cross-closed 3–4 emotion tags bypass `x-tts-warnings` and collapse cadence sev
 | **19, 24–25, 27–31, 34** | **4-script chimera, mid-chat Hindi stickiness, multi-lang & Urdu** | `105B` mixed 4 scripts, put Devanagari under `English:`, and stayed stuck in Hindi when users switched `language_code` midway | `detect_language_from_text()`, clause-aware `extract_target_languages()`, zero Devanagari priming outside `hi-IN`, recency lock & **history-free script-mismatch retry** |
 | **35** | **Cross-lingual numeral hallucination & self-contradiction** | Across 6 live turns (`hist=2→12`), `105B` invented `"एक्सी पंचाश"` & `"এশি পঁয়তাল্লিশ"` for Bengali `85` (**`পঁচাশি`**), contradicted its own opener, and rejected the user's correct fix (`80f3f2c72d`) | Documented with exact `request_id`s & `pack_beats()` 2-call/turn logs (`510–591 ms` p50, `1 ms` cache hit) for Sarvam post-training feedback |
 | **36** | **`llm_eval.py` sweep: Hindi-echo collapse, fake correction & wrapper leak** | `40/40` single-turn JSON A/B clean, `2/2` turn-isolation pure, **`5/5` lang switches post-fix (`0` wrapper leaks)**; `bn_85_native` **`3/3`** vs cross-lingual `hi→bn/mr/gu` **`0/5`** (`mr_49`/`gu_89`/`bn_69`/`bn_79`), sycophantic `"पंचाश"` (=50), pin-vs-inline conflict & `att=3` `'opener':`/`'beat2':` leak | Fixed `_extract_labeled_two_beat()` wrapper stripping, `_extract_inline_reply_language()` history-preserving override & tightened native-script `llm_eval.py` scorers |
+| **37** | **Live `ws_binary` wins, split `en/hi` reply, gender bleed & `clip=7`** | `8/8` on `ws_binary`: warm TTFA **`475–564 ms`**, **`279 ms`** cache hit, cold parallel `105B` saved `~480 ms`; `ca6d2cf980` emitted English opener + Hindi `beat2`, `f3c2fcf083` bled persona gender onto user, `8667eccd02` contradicted South/Central Asia, `f736afe7f6` hit **`clip=7`** (`warn=[]`) | Fixed late-arrival jitter buffer (`web/index.html`), sticky inline `#langSelect` switch, history-preserving inline-switch retry & self-only gender rule |
 | **20** | **10-Indian-language matrix (`30/30` OK)** | `hi, bn, ta, te, kn, ml, mr, gu, pa, od` — Pro `<whisper>` median **`137.1 ms`** vs Flash **`171.1 ms`**; `od-IN` (`−4.70 dB`) & `mr-IN` (`−6.83 dB`) whisper drop weaker than `kn-IN` (`−12.76 dB`) | `vanistream/languages.py` + `scripts/multilang_probe.py` + UI language dropdown (`or-IN → od-IN` alias) |
 
 ### 4 · Live 10-Language Probe (`20261226_135149`, `aparna_hi_customer`, `30/30` OK)

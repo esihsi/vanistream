@@ -560,3 +560,81 @@ async def test_inline_reply_language_overrides_pinned_hindi():
     finally:
         await client.aclose()
 
+
+async def test_inline_switch_retry_preserves_history_and_expanded_verbs():
+    import json
+    from vanistream.sarvam_client import SarvamClient, _extract_inline_reply_language
+
+    assert _extract_inline_reply_language("talk in english") == "English"
+    assert _extract_inline_reply_language("Please chat to me in English.") == "English"
+    assert _extract_inline_reply_language("switch to bengali") == "Bengali"
+    assert _extract_inline_reply_language("switch language to Tamil") == "Tamil"
+    assert _extract_inline_reply_language("converse in Marathi please") == "Marathi"
+
+    # Replay live turn ca6d2cf980: English opener + Hindi beat2 on "reply in english from now"
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content.decode("utf-8")))
+        if len(captured) == 1:
+            content = json.dumps(
+                {
+                    "opener": "I am glad to continue our conversation in English from this point onward.",
+                    "beat2": "आशा है कि आगे की चर्चा आपके लिए सुखद रहेगी।",
+                },
+                ensure_ascii=False,
+            )
+        else:
+            content = json.dumps(
+                {
+                    "opener": "I am glad to continue our conversation in English from this point onward.",
+                    "beat2": "I hope our discussion ahead is enjoyable and helpful for you.",
+                }
+            )
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    client = SarvamClient(Settings(mode="live", sarvam_api_key="test"))
+    await client.aclose()
+    client._client = httpx.AsyncClient(
+        base_url="https://api.sarvam.ai",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        opener, beat2, _ = await client.compose_two_beat_reply(
+            user_text="reply in english from now",
+            emotion="neutral",
+            language_code="hi-IN",
+            use_pro_tags=False,
+            speaker_gender="female",
+            history=[
+                {"role": "user", "content": "नमस्ते, मेरा नाम आरव है।"},
+                {"role": "assistant", "content": "नमस्ते आरव जी, मैं आपकी सहायता के लिए तैयार हूँ।"},
+            ],
+            language_explicitly_set=True,
+        )
+        assert len(captured) == 2
+        assert client.last_llm_attempts == 2
+        # Retry must preserve trimmed history so context ("Aarav") is not lost.
+        assert len(captured[1]["messages"]) == 4
+        assert "BOTH 'opener' and 'beat2' strictly in English" in captured[1]["messages"][-1]["content"]
+        assert not re.search(r"[\u0900-\u097F]", f"{opener} {beat2}")
+        assert "enjoyable and helpful" in beat2
+    finally:
+        await client.aclose()
+
+
+def test_gender_prompt_rule_separates_persona_from_user():
+    from vanistream.sarvam_client import _gender_prompt_rule
+
+    hi_f = _gender_prompt_rule("female", "hi-IN")
+    assert "ONLY to your own self-reference ('मैं')" in hi_f
+    assert "NEVER assume the user is female" in hi_f
+
+    hi_m = _gender_prompt_rule("male", "hi-IN")
+    assert "ONLY to your own self-reference ('मैं')" in hi_m
+    assert "never assume the user's gender" in hi_m
+
+    en_f = _gender_prompt_rule("female", "en-IN")
+    assert "never assume the user's gender" in en_f
+
+

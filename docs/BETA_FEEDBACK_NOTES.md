@@ -614,4 +614,28 @@ Running log of verified, reproducible findings collected during the Sarvam Year-
   - **Retry skew check:** `3/13` multi-turn/cross-lingual cases needed retries (`att=2` or `att=3`) vs `0/40` in single-turn `json_ab`.
 - **Suggestion for Sarvam:** Add cross-lingual `0–100` numeral translation pairs (source script ≠ target script) and correction-grounded post-training so `105B` emits native target-script words instead of echoing Hindi words or hallucinating wrong numbers after apologizing.
 
+---
 
+### Finding 37 — Live `ws_binary` Production Session (`8` Turns): `475–564 ms` TTFA Wins, Half-English/Half-Hindi Split Reply, Persona Gender Bleed, Geographic Contradiction & Silent `clip=7` (`2026-12-29`)
+
+- **Context:** 8-turn live Railway session (`09:25:04–09:26:26 UTC`, post-`fd85526`, `u_128b941df5bc`, `breaker=closed`, `warn=[]` on all segments). **First live validation of binary WebSocket streaming (`transport=ws_binary`, `first_pcm_bin bytes=12840 sr=22050`), parallel `Prism + 105B`, and adaptive jitter buffering.**
+- **1. Latency & Transport Wins Verified Live (`8/8` on `ws_binary`, `0` SSE fallbacks):**
+  - Warm uncached perceived TTFA dropped to **`475–564 ms`** (`7cc2b31e60`: `475 ms`, `ca6d2cf980`: `480 ms`, `8667eccd02`: `483 ms`, `5080559956`: `509 ms`, `d088711f07`: `564 ms`).
+  - Cache-hit opener **`f736afe7f6`** (`"whta si teh time nwo"`, `1 ms` cache) achieved **`279 ms`** perceived TTFA.
+  - Cold-start **`f3c2fcf083`** (`PRISM=805.1 ms`): parallel **`105B` completed in `484.6 ms`** (`320 ms` before Prism returned, saving `~480 ms` vs sequential execution; perceived TTFA `1080 ms`).
+  - **Clause-cache observation:** `f736afe7f6` `seg_1` missed only because `105B` appended one extra trailing sentence (`"आशा है यह जानकारी आपके काम आएगी।"`) onto Turn 3's exact two sentences.
+- **2. Half-English Opener / Half-Hindi `beat2` Split + Inline Language-Switch Gaps:**
+  - **`ca6d2cf980` (`"reply in english from now"`):** Despite an explicit Latin-only lock, `sarvam-105b-conversations` emitted an **English opener** (*"I am glad to continue our conversation in English from this point onward."*, `req=20261229_b9bf771b-6d8f-4d1b-b593-bed8697997ba`) followed immediately by a **Hindi `beat2`** (*"आशा है कि आगे की चर्चा आपके लिए सुखद रहेगी।"*, `req=20261229_0eca1de1-c81e-4221-896e-3d91e02ce551`).
+  - **`7cc2b31e60` (`"talk in english"`):** Replied 100% in Hindi (`_INLINE_REPLY_RE` lacked `talk`/`chat`/`converse`/`switch to`).
+  - **`5080559956` (`"where is US"`):** Snapped back to Hindi because the inline switch was not persisted into the UI `#langSelect` dropdown.
+  - **Fixed in VaniStream:** Expanded `_INLINE_REPLY_RE` (`talk`, `chat`, `converse`, `switch [language] to`), enabled **history-preserving 1-shot script-mismatch retry** on `inline_reply_lang` (accepting retries only when script purity strictly improves), and added `detectPersistentLangSwitch()` in `web/index.html` to persist inline switch commands to `#langSelect` (excluding `translate`/`transfer`/`convert` requests).
+- **3. Persona-to-User Gender Bleed & Factual Contradictions (`sarvam-105b-conversations`):**
+  - **`f3c2fcf083` (`"hi Vani"`, female voice):** Self-reference gender bled onto the user — *"आशा है आप अपना दिन अच्छे से बिता रही होंगी।"* (`req=20261229_34dc8ba1-5231-4895-8023-b28530e040ef`). Fixed in `_gender_prompt_rule()` to restrict feminine/masculine grammar strictly to `'मैं'` and use neutral/plural respectful forms for `'आप'` unless stated.
+  - **`1f04539a4f` (`"I am a man"`, `attempts=2`):** Retried once (`432.2 ms`) and emitted a generic acknowledgment (`req=20261229_3e7425f9-8e4d-42e3-8898-0c3e1d4a2407`).
+  - **`8667eccd02` (`"where is india"`):** Opener correctly located India in South Asia (*"दक्षिण एशिया"*), while `beat2` contradicted itself saying *"महाद्वीप के मध्य भाग में"* (*central* Asia, `req=20261229_8cdd732b-730c-4234-b752-89abe7996b57`).
+- **4. Silent `bulbul:v4-flash` `0.0 dBFS` Clipping (`warn=[]`, caught by `client_-1dBTP`):**
+  - **`f736afe7f6`** `flash_continuation` (`7.92s`, `peak=-0.0dB`, **`clip=7`**, `warn=[]`, `req=20261229_70c0bf71-5856-4e0b-ba6b-3927cf421925`)
+  - **`8667eccd02`** `flash_opener` (`4.96s`, `peak=0.0dB`, **`clip=2`**, `warn=[]`, `req=20261229_106a1e87-6448-451a-93d6-bb7dcd97a050`)
+- **5. Client Adaptive Jitter Buffer Pinned at `350 ms` (VaniStream Fixed):**
+  - Because `bulbul:v4-flash` delivers ~9×-real-time bursts (`291 ms` audio arriving every `~30 ms`), measuring `|deltaMs - expectedMs|` misclassified early burst arrivals as jitter and pinned `jitter_buf=350ms` on **8/8 turns**. Updated `updateJitterEstimate(index, chunkDurSec)` in `web/index.html` to reset on segment switches and measure only late arrivals (`Math.max(0, deltaMs - expectedMs)`) plus inter-arrival gap variance (`varMs * 0.5`).
+- **Suggestion for Sarvam:** Enforce cross-field language consistency across JSON keys (`opener` + `beat2`) and prevent system persona gender rules from leaking onto second-person (`आप`) verb inflections on `sarvam-105b-conversations`.

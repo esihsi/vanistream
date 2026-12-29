@@ -461,6 +461,8 @@
     let activeAbort = null;
     let activeWs = null;
     let lastChunkArrivalMs = 0;
+    let lastChunkSegIdx = null;
+    let prevChunkDeltaMs = 0;
     let jitterEmaMs = 0;
     let wsSegmentMeta = {};
     const JITTER_MIN_SEC = 0.12;
@@ -704,6 +706,8 @@
       nextStart = 0;
       segIndex = null; segGain = 1; prevGain = 1; held = []; heldSec = 0;
       lastChunkArrivalMs = 0;
+      lastChunkSegIdx = null;
+      prevChunkDeltaMs = 0;
       jitterEmaMs = 0;
       wsSegmentMeta = {};
       segMeta = { emotion: null, model: null };
@@ -711,13 +715,24 @@
       syncControls();
     }
 
-    function updateJitterEstimate(chunkDurSec) {
+    function updateJitterEstimate(index, chunkDurSec) {
       const nowMs = performance.now();
+      if (lastChunkSegIdx !== index) {
+        // Segment switch wait is not network jitter for an active stream.
+        lastChunkSegIdx = index;
+        lastChunkArrivalMs = nowMs;
+        prevChunkDeltaMs = 0;
+        return;
+      }
       if (lastChunkArrivalMs > 0) {
         const deltaMs = nowMs - lastChunkArrivalMs;
         const expectedMs = Math.max(40, chunkDurSec * 1000);
-        const deviationMs = Math.abs(deltaMs - expectedMs);
-        jitterEmaMs = jitterEmaMs === 0 ? deviationMs : (jitterEmaMs + (deviationMs - jitterEmaMs) * 0.25);
+        // Fast (>1x real-time) bursts arrive early — only late arrivals or gap variance indicate jitter.
+        const lateMs = Math.max(0, deltaMs - expectedMs);
+        const varMs = prevChunkDeltaMs > 0 ? Math.abs(deltaMs - prevChunkDeltaMs) : 0;
+        const sampleMs = Math.max(lateMs, varMs * 0.5);
+        jitterEmaMs = jitterEmaMs === 0 ? sampleMs : (jitterEmaMs + (sampleMs - jitterEmaMs) * 0.25);
+        prevChunkDeltaMs = deltaMs;
       }
       lastChunkArrivalMs = nowMs;
     }
@@ -802,7 +817,7 @@
       const data = new Float32Array(Math.floor(bytes.byteLength / (2 * ch)));
       for (let i = 0; i < data.length; i++) data[i] = pcm.getInt16(i * 2 * ch, true) / 32768;
       const chunkDurSec = sampleRate > 0 ? data.length / sampleRate : 0;
-      updateJitterEstimate(chunkDurSec);
+      updateJitterEstimate(index, chunkDurSec);
       const gen = playGen;
       playChain = playChain.then(() => {
         if (gen !== playGen) return;
@@ -995,6 +1010,37 @@
       } catch (_) {}
     }
 
+    const PERSISTENT_LANG_MAP = {
+      english: "en-IN",
+      hindi: "hi-IN",
+      bengali: "bn-IN",
+      bangla: "bn-IN",
+      tamil: "ta-IN",
+      telugu: "te-IN",
+      kannada: "kn-IN",
+      malayalam: "ml-IN",
+      marathi: "mr-IN",
+      gujarati: "gu-IN",
+      punjabi: "pa-IN",
+      odia: "od-IN",
+      oriya: "od-IN",
+    };
+    const PERSISTENT_LANG_RE = /\b(?:(?:talk|chat|converse|reply|speak|answer|write)\s+(?:to\s+me\s+)?in|switch(?:\s+language)?\s+to)\s+([a-zA-Z]+(?:\s+[a-zA-Z]+)?)/gi;
+
+    function detectPersistentLangSwitch(text) {
+      if (!text || /\b(?:translate|transfer|convert)\b/i.test(text)) return null;
+      PERSISTENT_LANG_RE.lastIndex = 0;
+      let matched = null;
+      let m;
+      while ((m = PERSISTENT_LANG_RE.exec(text)) !== null) {
+        const tokens = m[1].toLowerCase().split(/\s+/);
+        for (const tok of tokens) {
+          if (PERSISTENT_LANG_MAP[tok]) matched = PERSISTENT_LANG_MAP[tok];
+        }
+      }
+      return matched;
+    }
+
     async function sendTurn() {
       const text = $("promptInput").value.trim();
       if (!text || turnStreaming) return;
@@ -1005,6 +1051,15 @@
       audioCtx.resume();
 
       const historyPayload = buildHistoryPayload();
+      const switchedLang = detectPersistentLangSwitch(text);
+      if (switchedLang && switchedLang !== selectedLang) {
+        const sel = $("langSelect");
+        if (Array.from(sel.options).some((o) => o.value === switchedLang)) {
+          selectedLang = switchedLang;
+          sel.value = switchedLang;
+          appendLog(`LANG SWITCH: pinned language updated to ${switchedLang} (inline command).`);
+        }
+      }
       const turnLang = selectedLang;
       const nowTs = Date.now();
       const userSlice = text.slice(0, 2000);

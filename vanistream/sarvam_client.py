@@ -167,20 +167,25 @@ def _gender_prompt_rule(gender: str | None, language_code: str = "hi-IN") -> str
                 "IMPORTANT: The speaker voice is FEMALE. Always use feminine first-person grammar "
                 "for self-reference (e.g., in Hindi: 'बता रही हूँ', 'सुन रही थी', 'गई', 'करती हूँ', "
                 "'रखती हूँ'). NEVER use masculine self-referential forms like 'रहा हूँ', 'था', or 'गया'. "
+                "This applies ONLY to your own self-reference ('मैं') — NEVER assume the user is female; "
+                "use respectful neutral/plural forms when addressing the user (e.g., 'बिता रहे होंगे', 'करते होंगे') "
+                "unless the user explicitly states their own gender. "
             )
         return (
             "IMPORTANT: The speaker voice is FEMALE. Always use feminine first-person grammar "
-            "for self-reference whenever the target language marks gender. "
+            "for self-reference whenever the target language marks gender (never assume the user's gender). "
         )
     if gender == "male":
         if is_hi:
             return (
                 "IMPORTANT: The speaker voice is MALE. Always use masculine first-person grammar "
                 "for self-reference (e.g., in Hindi: 'बता रहा हूँ', 'सुन रहा था', 'गया', 'करता हूँ'). "
+                "This applies ONLY to your own self-reference ('मैं') — never assume the user's gender "
+                "unless the user explicitly states it. "
             )
         return (
             "IMPORTANT: The speaker voice is MALE. Always use masculine first-person grammar "
-            "for self-reference whenever the target language marks gender. "
+            "for self-reference whenever the target language marks gender (never assume the user's gender). "
         )
     return ""
 
@@ -433,7 +438,7 @@ _INLINE_LANG_TO_CODE: dict[str, str] = {
     "Odia": "od-IN",
 }
 _INLINE_REPLY_RE = re.compile(
-    r"\b(?:reply|speak|answer|write)\s+(?:to\s+me\s+)?in\s+([a-zA-Z]+(?:\s+[a-zA-Z]+)?)",
+    r"\b(?:(?:reply|speak|answer|write|talk|chat|converse)\s+(?:to\s+me\s+)?in|switch(?:\s+language)?\s+to)\s+([a-zA-Z]+(?:\s+[a-zA-Z]+)?)",
     re.I,
 )
 
@@ -903,42 +908,67 @@ class SarvamClient:
             opener, beat2 = _parse_two_beat_json(content)
             if opener or beat2:
                 break
-        explicit_inline_switch = bool(
-            re.search(
-                r"\b(?:reply|speak|answer|write)\s+(?:to\s+me\s+)?in\s+[a-z]+",
-                user_text,
-                re.I,
-            )
-        )
-        if (
-            (opener or beat2)
-            and has_history_msgs
-            and language_explicitly_set
-            and spec is not None
-            and not single_target
-            and not multi_lang_translate
-            and not explicit_inline_switch
-            and not system_prompt_override
+        can_script_check = not system_prompt_override and not single_target and not multi_lang_translate
+        if (opener or beat2) and can_script_check and (
+            inline_reply_lang
+            or (has_history_msgs and language_explicitly_set and spec is not None)
         ):
+            if inline_reply_lang:
+                target_script = inline_script or "native"
+                target_lang_desc = inline_reply_lang
+                strict_pure = True
+            else:
+                assert spec is not None
+                target_script = spec.script_name
+                target_lang_desc = f"{spec.name} ({canon_lang})"
+                strict_pure = False
+
+            def _eval_script_purity(scripts: list[str]) -> tuple[bool, int]:
+                if target_script in ("Latin", "Perso-Arabic"):
+                    return (not scripts, len(scripts))
+                if strict_pure:
+                    leaked = sum(1 for s in scripts if s != target_script)
+                    missing = 0 if target_script in scripts else 1
+                    return (bool(scripts) and leaked == 0, leaked + missing)
+                # Non-inline pinned switch: preserve existing rule (target script present, or pure ASCII/neutral)
+                leaked = sum(1 for s in scripts if s != target_script)
+                ok = target_script in scripts or not scripts
+                return (ok, leaked)
+
             out_scripts, _ = detect_mixed_indic_scripts(f"{opener} {beat2}")
+            orig_ok, orig_bad = _eval_script_purity(out_scripts)
             script_mismatch = (
-                bool(out_scripts)
-                if spec.code == "en-IN"
-                else (bool(out_scripts) and spec.script_name not in out_scripts)
+                not orig_ok
+                if strict_pure
+                else (
+                    bool(out_scripts)
+                    if target_script == "Latin"
+                    else (bool(out_scripts) and target_script not in out_scripts)
+                )
             )
             if script_mismatch:
-                retry_payload = {
-                    "model": self.settings.llm_model,
-                    "messages": [
+                if inline_reply_lang:
+                    # Keep trimmed history so contextual turns ("What is my name? Reply in English.") stay grounded.
+                    retry_user = (
+                        f"CRITICAL: Write EVERY word of BOTH 'opener' and 'beat2' strictly in {target_lang_desc} "
+                        f"using ONLY {target_script} script. Do NOT switch to any other language or script in 'beat2'.\n\n"
+                        f"{final_user_content}"
+                    )
+                    retry_messages = [*messages[:-1], {"role": "user", "content": retry_user}]
+                else:
+                    retry_messages = [
                         {"role": "system", "content": system_prompt},
                         {
                             "role": "user",
                             "content": (
-                                f"CRITICAL: Respond strictly in {spec.name} ({canon_lang}) "
-                                f"using ONLY {spec.script_name} script.\n\n{user_text}"
+                                f"CRITICAL: Respond strictly in {target_lang_desc} "
+                                f"using ONLY {target_script} script.\n\n{user_text}"
                             ),
                         },
-                    ],
+                    ]
+                retry_payload = {
+                    "model": self.settings.llm_model,
+                    "messages": retry_messages,
                     "max_tokens": 450,
                     "temperature": 0.4,
                     "response_format": {"type": "json_object"},
@@ -956,12 +986,8 @@ class SarvamClient:
                     r_opener, r_beat2 = _parse_two_beat_json(r_content)
                     if r_opener or r_beat2:
                         r_scripts, _ = detect_mixed_indic_scripts(f"{r_opener} {r_beat2}")
-                        r_ok = (
-                            not r_scripts
-                            if spec.code == "en-IN"
-                            else (spec.script_name in r_scripts or not r_scripts)
-                        )
-                        if r_ok:
+                        r_ok, r_bad = _eval_script_purity(r_scripts)
+                        if (not r_ok, r_bad) < (not orig_ok, orig_bad):
                             opener, beat2 = r_opener, r_beat2
         if not (opener or beat2):
             self.last_llm_empty_diag = {
