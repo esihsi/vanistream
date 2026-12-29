@@ -179,6 +179,9 @@ Run across all **10 Indian languages** (`hi-IN, bn-IN, ta-IN, te-IN, kn-IN, ml-I
   - **59 TTS streams (`gaps=0ms` on 22/22 turns, `warn=[]` on 59/59):** Perceived TTFA (19 non-fallback) **`611 / 729 ms`** · Prism `81.3 / 158.5 ms` · 105B `329 / 403 ms` · Saaras v4 STT (`24` calls) `388 / 796 ms` · `11/54` uncached limited (`4` silent `0.0 dBFS` clips) · `3` empty-LLM fallbacks (2 cached at `1 ms`!).
 - **12-turn multilingual gauntlet + translation probe (`Dec 27, 10:21–10:36 UTC`, `hi → bn → en → Bhojpuri → Urdu → English-translate`):**
   - **43 TTS streams (`gaps=0ms` on 12/12, `warn=[]`):** First 7 turns hit `0/19` hard clips (`564 / 625 ms`) + clean Urdu (`11.52s`); next 4 exposed **`0/4` English-translation compliance** under Bengali history; `647d52a5f1` (`hist=0`, `0/7` clips, `17.36s` in `1.8s`) exposed Devanagari system-prompt priming causing fake translation.
+- **338-turn live Railway production telemetry (`Dec 29`, `20` unique users, `breaker: closed` × 4):**
+  - **Perceived TTFA p50/p95:** **`674.5 / 1034.6 ms`** · **Pro backend p50/p95:** **`207.1 / 471.3 ms`** · **`degraded_fallbacks: 0`** · **`warnings_logged: 0`** · **`0` trips across all 4 breakers** (global, `bulbul:v4-pro:en-IN`, `bulbul:v4-pro:hi-IN`, `llm`, `stt`) · **`49 / 338` (`14.5%`)** silent `peak_clipping` anomalies (`warn=[]`) · **`llm_retry_turns: 2`** · live Pro tail masking (`2b02b0a15c`: `475.2 ms` Pro → `499.5 ms` perceived, `+3226.1 ms` runway; `c4e94e2bde`: `471.3 ms` `bn-IN`, `+5747.6 ms`).
+  - **Fixes shipped from telemetry (`8707d0b`):** early untagged `flash_opener` streaming when `105B` beats a slow Prism spike (`abab3ba152` `786 ms`, `f3c2fcf083` `805 ms`, `c01bac6bda` `503 ms`), promoting Sentence 1 to Pro when it holds the sole acted tag (`f211f88e21`), reporting `rec.tags_used` only for tags actually sent to Pro, and `count_miss=False` on secondary cache lookups so `hit_rate` isn't 3× deflated.
 - **180-turn live Railway production telemetry (`Dec 28`, `10` unique users, `hi-IN`, `en-IN`, `bn-IN`, `ml-IN`):**
   - **Perceived TTFA p50/p95:** **`669.8 / 991.7 ms`** · **Pro backend p50/p95:** **`206.3 / 450.4 ms`** · **`breaker: closed` (`0` trips)** · **`degraded_fallbacks: 0`** · **100% Pro runway positive (`+2481` to `+5350 ms`)**.
   - **Optimizations shipped from telemetry:** `pack_beats()` in `vanistream/compiler.py` eliminates 3–17× per-sentence TTS fan-out (cutting cache churn from `557` lookups / `75` evictions), and `vanistream/orchestrator.py` demotes untagged continuation beats (`7/10` Pro-routed turns had `tags_used=[]`) to packed `flash_continuation`.
@@ -232,7 +235,7 @@ The container runs as a non-root user, mounts `/data/vanistream_cache` persisten
 ## Running Tests & Live Evaluation Suite
 
 ```bash
-# Offline unit + integration tests (101 tests, no API key needed)
+# Offline unit + integration tests (104 tests, no API key needed)
 pytest -v
 
 # Full Sarvam-engineer-grade evaluation suite (dry-run / quick / standard / full)
@@ -282,7 +285,7 @@ vanistream/
 │   ├── diagnose_loudness.py # Windowed RMS drift profiler
 │   └── export_feedback.py  # CLI beta feedback Markdown generator
 ├── web/index.html          # Minimal Chat + Developer waterfall studio UI
-└── tests/                  # 101 offline unit + async integration tests
+└── tests/                  # 104 offline unit + async integration tests
 ```
 
 ## License
