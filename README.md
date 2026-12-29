@@ -4,9 +4,21 @@
 
 Built for the **Sarvam Year-End Hackathon — Beta Testers Track**.
 
-> **The problem:** `bulbul:v4-pro` delivers dramatic Indian-language acting (`<whisper>`, `[LAUGH]`, `[SIGH]`, `<angry>`, `<fear>`), but ships with real production constraints: higher latency (`timeout=90`), 500-char chunk limits, `enable_preprocessing` and `enable_cached_responses` as no-ops, `opus` sample-rate restrictions, and occasional unstable tags.
+> **The problem:** `bulbul:v4-pro` unlocks expressive Indian-language acting (`<whisper>`, `[LAUGH]`, `[SIGH]`, `<angry>`, `<fear>`), and on warm healthy sockets its `/stream` matches Flash TTFA (`127–137 ms`). In real production traffic, however, it hits **silent `0.0 dBFS` clipping (`warn=[]`)**, **cross-closed tag cadence collapses (`3.15×` slower)**, **tail spikes (`1.49 s` Pro / `1.88 s` Flash)**, **`+3.8–4.7 dB` Flash→Pro loudness cliffs**, **`enable_preprocessing`/`enable_cached_responses` no-ops**, and **multi-turn `105B` script/numeral bugs**.
 >
-> **The VaniStream trick:** Instead of hiding a 6-second Pro wait behind a useless 1-second filler word, VaniStream uses **Sentence 1 on `bulbul:v4-flash`** (~3–5 seconds of real content) as a natural **audio runway** while **`bulbul:v4-pro` streams/prefetches Sentence 2+** in parallel — routed per-turn by **`sarvam-prism`**, guarded by a **429/503 circuit breaker**, backed by a **content-addressable cache**, and instrumented with **zero-LLM DSP sanity checks + `x-tts-warnings` telemetry**.
+> **What VaniStream does:** VaniStream is a **production hardening & diagnostics runtime** across `bulbul:v4-flash`, `bulbul:v4-pro`, `sarvam-prism`, `sarvam-105b-conversations`, and `saaras:v4`. It uses **Sentence 1 on Flash** (~3–5 s of real speech) as a live **audio runway** to mask tail spikes and outages (`429`/circuit-breaker fallback), routes turns with **Prism**, enforces **`-1.0 dBTP` soft limiting + malformed-tag sanitization**, streams over **binary WebSockets (`ws_binary`, `475–564 ms` warm / `279 ms` cache hit)**, and records exact `request_id` telemetry across **10 Indian languages**.
+
+---
+
+## Top 5 Actionable Bugs for Sarvam Engineering (TL;DR)
+
+| Priority | Model | Bug | Verified Repro `request_id`(s) | Suggested Fix |
+|---|---|---|---|---|
+| **P0** | `bulbul:v4-pro` & `v4-flash` | **Silent `0.0 dBFS` clipping (`warn=[]`)** across `en/hi/bn/gu/mr` (`28/180` Railway turns; up to `clip=7` live) | `20261229_70c0bf71-5856-4e0b-ba6b-3927cf421925` (`clip=7`), `20261225_f183bbd9-84a1-435f-8ab6-0e1f862b1d10` (`clip=6`) | Internal `-1.0 dBTP` limiter or emit `x-tts-warnings` |
+| **P0** | `bulbul:v4-pro` | **Cross-closed emotion tags collapse cadence silently** (`10.07–11.27 s`, `1.89 ch/s`, `warn=[]` vs **`3.20–3.60 s`, `3.15×` faster**) | `20261225_268f09c3-1d5b-48b5-99fb-6f1010599768` vs `20261225_8773dc14-377b-4dca-887e-d3a5469519b7` | Canonicalize/reject cross-closed tags server-side & warn |
+| **P1** | `sarvam-105b-conversations` | **Cross-lingual numeral hallucination & fake correction** (`bn_85_native` `3/3` vs `hi→bn/mr/gu` `0/5`; invented `"एक्सी पंचाश"` & `"पंचाश"`=50) | `20261229_e9b9d915-979d-4346-9fae-5676bf6f4147`, `20261229_aea8e010-7d0a-4aee-b14b-f1ca797c5bc1` | Add cross-lingual `0–100` numeral & correction post-training |
+| **P1** | `sarvam-105b-conversations` | **Mid-chat Hindi lock-in, split `en/hi` JSON reply (`ca6d2cf980`) & user gender bleed (`f3c2fcf083`)** | `20261229_b9bf771b-6d8f-4d1b-b593-bed8697997ba` / `20261229_0eca1de1-c81e-4221-896e-3d91e02ce551`, `20261229_34dc8ba1-5231-4895-8023-b28530e040ef` | Add `response_language` param; enforce JSON script consistency & first-person gender scope |
+| **P1** | `bulbul:v4-pro` & `v4-flash` | **Tail spikes (`1486 ms` Pro / `1883 ms` Flash) & `+3.8–4.7 dB` Flash→Pro loudness cliff** | `20261227_0bfc6772-269d-4b28-80ea-0249e4a4f7fd` (`1486 ms`), `20261225_3e8565fb-d76f-4cdf-9a1d-40cb45165a16` vs `20261225_f183bbd9-84a1-435f-8ab6-0e1f862b1d10` | Target-LUFS normalization across Flash/Pro & tighter tail autoscaling |
 
 ---
 
